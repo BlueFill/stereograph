@@ -27,6 +27,8 @@
 #include <time.h>
 #include <dlfcn.h>
 #include <endian.h>
+#include <string.h>
+#include <strings.h>
 
 #include <png.h>
 #include <jpeglib.h>
@@ -199,7 +201,7 @@ int GFX_Read_File (char *file_name, struct GFX_DATA *gfx)
 	FILE *ifile = NULL;
 	unsigned char check_header[8];
 
-	ifile = fopen(file_name, "r");
+	ifile = fopen(file_name, "rb");
 
 	if(ifile == NULL) {
 		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "loading gfx data...FAILED;\n");
@@ -245,13 +247,13 @@ int GFX_Write_File (char *file_name, int output_format, struct GFX_DATA *gfx)
 	if(!file_name)
 		ofile = stdout;
 	else
-		ofile = fopen(file_name, "w+");
+		ofile = fopen(file_name, "wb");
 
 	if(ofile == NULL) {
 		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "writing gfx data...FAILED;\n");
 		fprintf(stderr, "cannot create file %s!\n", file_name);
 		return -1;
-	} else
+	}
 
 	switch (output_format) {
 #ifdef X11GUI	   
@@ -272,7 +274,7 @@ int GFX_Write_File (char *file_name, int output_format, struct GFX_DATA *gfx)
 			a = GFX_Write_PPM(ofile, gfx);
 			break;
 	        default :
-			if(strlen(file_name) >= 4) {
+			if(file_name && strlen(file_name) >= 4) {
 				if(!strcmp(file_name + strlen(file_name) - 4, ".tga"))
 					a = GFX_Write_TARGA(ofile, gfx);
 				else if(!strcmp(file_name + strlen(file_name) - 4, ".png"))
@@ -291,7 +293,8 @@ int GFX_Write_File (char *file_name, int output_format, struct GFX_DATA *gfx)
 			}       	
 	}
 
-	fclose(ofile);
+	if(ofile != stdout)
+		fclose(ofile);
 	ofile = NULL;
 
 	return a;
@@ -379,7 +382,7 @@ double max(double x, double y)
 
 double min(double x, double y)
 {
-   if(x>=y) return x; else return y;
+   if(x<=y) return x; else return y;
 }
 
 void init_graphic_window(int w, int h, int mode)
@@ -643,7 +646,7 @@ int GFX_Read_C (FILE *ifile, char *file_name, unsigned char *check_header, struc
 
     global_gfx = gfx;
    
-    ptr = rindex(file_name, '/');
+    ptr = strrchr(file_name, '/');
     if (ptr) 
         ptr += 1;
     else
@@ -872,7 +875,7 @@ int GFX_Read_PNG (FILE *ifile, unsigned char *check_header, struct GFX_DATA *gfx
 		}
 		
 		/* libpng error handling */
-		if (setjmp(png_ptr->jmpbuf)) {
+		if (setjmp(png_jmpbuf(png_ptr))) {
 			png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
         		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED\n");
 	        	fprintf(stderr, "libpng reported an error!\n");
@@ -1050,7 +1053,7 @@ int GFX_Write_PNG (FILE *ofile, struct GFX_DATA *gfx)
 	}
 		
 	/* libpng error handling */
-	if (setjmp(png_ptr->jmpbuf)) {
+	if (setjmp(png_jmpbuf(png_ptr))) {
 		png_destroy_write_struct(&png_ptr, &info_ptr);
        		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "writing gfx data...FAILED\n");
         	fprintf(stderr, "libpng reported an error!\n");
@@ -1330,7 +1333,7 @@ int GFX_Write_TARGA (FILE *ofile, struct GFX_DATA *gfx)
 }
 
 
-int fdata_to_GFX(float *datafield[3], struct GFX_DATA *gfx) {
+int fdata_to_GFX(float *datafield[5], struct GFX_DATA *gfx) {
 	int z;
 	float a, b;
 	a = frand1();
@@ -1490,10 +1493,15 @@ void Sinline_merge_datafields_mul(float *datafield, float *datafield1, float *da
 int GFX_Generate_SinlineTexture(struct GFX_DATA *gfx)
 {
 	int z;
-	float *a, *datafield[5];
+	float *a = NULL, *datafield[5];
 
-	for(z = 0; (z < 5) && (a || !z); z++)
+	for(z = 0; z < 5; z++)
+		datafield[z] = NULL;
+	for(z = 0; z < 5; z++) {
 		a = datafield[z] = (float*) malloc(gfx->Width * gfx->Height * sizeof(float));
+		if(!a)
+			break;
+	}
 	if(a) {
 
 			Sinline_Fill_datafield_H(datafield[0], gfx->Width, gfx->Height);

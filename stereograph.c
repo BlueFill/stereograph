@@ -32,6 +32,10 @@
 #include "../config.h"
 #endif
 
+int stereograph_verbose = 0;
+int stereograph_error = 0;
+char *stereograph_include_dir = NULL;
+
 #ifndef PACKAGE_DATA_DIR
 #define PACKAGE_DATA_DIR "/usr/share/stereograph"
 #endif

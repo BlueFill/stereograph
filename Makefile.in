@@ -4,10 +4,11 @@
 SRC0 = stereograph.c renderer.c gfxio.c
 OBJ0 = stereograph.o renderer.o gfxio.o
 
-all: $(OBJ0) stereograph
-make: all
+all: stereograph
 
 stereograph: $(OBJ0)
+	$(CC) $(CFLAGS) -o $@ $(OBJ0) $(LDFLAGS)
+
 stereograph.o: stereograph.c stereograph.h renderer.h gfxio.h globals.h
 renderer.o: renderer.c renderer.h globals.h
 gfxio.o: gfxio.c gfxio.h renderer.h globals.h
