@@ -21,8 +21,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
+#include <errno.h>
+#include <limits.h>
+#include <spawn.h>
 #include <unistd.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <ctype.h>
 #include <math.h>
 #include <time.h>
@@ -47,6 +51,8 @@ typedef unsigned long Pixel;
 #include "renderer.h"
 #include "gfxio.h"
 #include "globals.h"
+
+extern char **environ;
 
 #define frand1() ((float)rand() / (float)RAND_MAX)
 #define PI 3.14159265358979
@@ -169,14 +175,14 @@ int GFX_T_AdjustLevel(struct GFX_DATA *T_gfx, int T_layers, int T_level) {
 				case GFX_T_NO_LEVEL:
 					break;
 				case GFX_T_BACK_LEVEL:
-					if(!r_t && !g_t && !r_t) {
+					if(!r_t && !g_t && !b_t) {
 						r_t = r;
 						g_t = g;
 						b_t = b;
 					}
 					break;
 				case GFX_T_TOP_LEVEL:
-					if((r_t + g_t + r_t) < (r + g + b)) {
+					if((r_t + g_t + b_t) < (r + g + b)) {
 						r_t = r;
 						g_t = g;
 						b_t = b;
@@ -243,7 +249,9 @@ int GFX_Write_File (char *file_name, int output_format, struct GFX_DATA *gfx)
 	int a;
 	FILE *ofile = NULL;
 
-	if(stereograph_verbose) printf("saving '%s' (%i*%i)...", file_name, gfx->Width, gfx->Height);
+	if(stereograph_verbose)
+		printf("saving '%s' (%i*%i)...", file_name ? file_name : "(stdout)",
+		       gfx->Width, gfx->Height);
 
 	if(!file_name)
 		ofile = stdout;
@@ -340,23 +348,34 @@ int GFX_Identify_File(FILE *ifile, unsigned char *check_header) {
 
 int skip_space_n_comments(FILE *ifile) {
 	int a;
-	while(isspace(a = fgetc(ifile)) || (a == '#'))
-		if(a == '#')
-			while(fgetc(ifile) != 10);
-	ungetc(a, ifile);
-
-        return 0;
+	while((a = fgetc(ifile)) != EOF) {
+		if(isspace((unsigned char)a))
+			continue;
+		if(a == '#') {
+			while((a = fgetc(ifile)) != EOF && a != '\n')
+				;
+			if(a == EOF)
+				return -1;
+			continue;
+		}
+		return ungetc(a, ifile) == EOF ? -1 : 0;
+	}
+	return -1;
 }
 
 int get_dec(FILE *ifile) {
-	static int a, c;
-	c = 0;
-	
-	while(isdigit(a = fgetc(ifile)))
-		c = c * 10 + (a - '0');
-	ungetc(a, ifile);
+	int a, value = 0, has_digits = 0;
 
-	return c;
+	while((a = fgetc(ifile)) != EOF && isdigit((unsigned char)a)) {
+		int digit = a - '0';
+		if(value > (INT_MAX - digit) / 10)
+			return -1;
+		value = value * 10 + digit;
+		has_digits = 1;
+	}
+	if(a != EOF && ungetc(a, ifile) == EOF)
+		return -1;
+	return has_digits ? value : -1;
 }
 
 typedef double point[3];
@@ -663,44 +682,92 @@ void set_color_levels()
 }
 
 
+static int run_program(char *const arguments[])
+{
+    pid_t child;
+    int status;
+    int result = posix_spawnp(&child, arguments[0], NULL, NULL, arguments, environ);
+
+    if (result != 0) {
+        errno = result;
+        perror(arguments[0]);
+        return -1;
+    }
+
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) {
+            perror("waitpid");
+            return -1;
+        }
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        fprintf(stderr, "compiler exited unsuccessfully\n");
+        return -1;
+    }
+    return 0;
+}
+
 int GFX_Read_C (FILE *ifile, char *file_name, unsigned char *check_header, struct GFX_DATA *gfx)
 {
     void *dl_handle = NULL;
     void *(* iproc)();
-    char *ptr;
-    char cmd[4096];
+    char temp_dir[] = "/tmp/stereograph-XXXXXX";
+    char module_path[PATH_MAX];
+    char include_arg[PATH_MAX];
+    const char *include_dir = stereograph_include_dir ? stereograph_include_dir : ".";
+    char *compile_args[] = {
+        "gcc", "-shared", "-fPIC", "-I.", "-I./include",
+        include_arg, file_name, "-o", module_path, NULL
+    };
+    int module_path_len, include_arg_len;
 
     global_gfx = gfx;
-   
-    ptr = strrchr(file_name, '/');
-    if (ptr) 
-        ptr += 1;
-    else
-        ptr = file_name;
-    sprintf(cmd, "gcc -c -I. -I./include -I%s %s -o /tmp/stereo-%s.o ; cd /tmp ; "
-                 "gcc -shared -Wl,-soname,stereo-%s.so stereo-%s.o -o stereo-%s.so\n",
-	         ((stereograph_include_dir)?
-		  stereograph_include_dir:"."),
-	         file_name, ptr, ptr, ptr, ptr);
-    system(cmd);
-    
-    sprintf(cmd, "/tmp/stereo-%s.so", ptr);
-    dl_handle = dlopen(cmd, RTLD_LAZY);
-    system("rm -f /tmp/stereo-*");
+
+    if (!mkdtemp(temp_dir)) {
+        perror("mkdtemp");
+        return -1;
+    }
+    module_path_len = snprintf(module_path, sizeof(module_path), "%s/module.so", temp_dir);
+    include_arg_len = snprintf(include_arg, sizeof(include_arg), "-I%s", include_dir);
+    if (module_path_len < 0 || (size_t)module_path_len >= sizeof(module_path) ||
+        include_arg_len < 0 || (size_t)include_arg_len >= sizeof(include_arg)) {
+        fprintf(stderr, "C script path is too long\n");
+        rmdir(temp_dir);
+        return -1;
+    }
+    if (run_program(compile_args) != 0) {
+        unlink(module_path);
+        rmdir(temp_dir);
+        return -1;
+    }
+
+    dl_handle = dlopen(module_path, RTLD_LAZY);
     if (!dl_handle) {
-       fprintf(stderr, "Couldn't create valid dynamic procedure !!\n");
+       fprintf(stderr, "Couldn't load compiled C procedure: %s\n", dlerror());
+       unlink(module_path);
+       rmdir(temp_dir);
        return -1;
     }
    
+    (void)dlerror();
     iproc = dlsym(dl_handle, "process");
-    if ((ptr = dlerror()) != NULL || !iproc) {
-       if (ptr) fprintf(stderr, "Error: %s\n", ptr);
-       fprintf(stderr, "Couldn't load process() in dynamic procedure !!\n");
-       return -1;       
+    {
+        const char *error = dlerror();
+        if (error || !iproc) {
+            if (error)
+                fprintf(stderr, "Error: %s\n", error);
+            fprintf(stderr, "Couldn't load process() in dynamic procedure !!\n");
+            dlclose(dl_handle);
+            unlink(module_path);
+            rmdir(temp_dir);
+            return -1;
+        }
     }
    
     iproc();
     dlclose(dl_handle);
+    unlink(module_path);
+    rmdir(temp_dir);
 
     if (auxil && pixel_color) {
        free(pixel_color);
@@ -811,47 +878,85 @@ int GFX_Read_JPG (FILE *ifile, unsigned char *check_header, struct GFX_DATA *gfx
    
 int GFX_Read_PPM (FILE *ifile, unsigned char *check_header, struct GFX_DATA *gfx)
 {
-	int a, z, c_max;
+	int a, c_max, max_value;
+	size_t z, pixels;
 
-	skip_space_n_comments(ifile);
+	if(skip_space_n_comments(ifile) < 0)
+		return GFX_ERROR_READ_ERROR;
 	gfx->Width = get_dec(ifile);
-	skip_space_n_comments(ifile);
+	if(gfx->Width <= 0 || skip_space_n_comments(ifile) < 0)
+		return GFX_ERROR_READ_ERROR;
 	gfx->Height = get_dec(ifile);
+	if(gfx->Height <= 0 ||
+	   (size_t)gfx->Width > SIZE_MAX / (size_t)gfx->Height / sizeof(*gfx->Data))
+		return GFX_ERROR_READ_ERROR;
+	pixels = (size_t)gfx->Width * (size_t)gfx->Height;
 
-	gfx->Data = (int*)malloc(gfx->Width*gfx->Height*sizeof(int));
+	gfx->Data = (int*)malloc(pixels * sizeof(*gfx->Data));
 	if(!gfx->Data) {
 		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED;\n");
 		fprintf(stderr, "error allocating memory for image dimensions of %i * %i pixels in 32 bit\n", gfx->Width, gfx->Height);
 		return GFX_ERROR_MEMORY_PROBLEM;
 	}
 
-	skip_space_n_comments(ifile);
-	c_max = 255 / get_dec(ifile);
+	if(skip_space_n_comments(ifile) < 0 ||
+	   (max_value = get_dec(ifile)) <= 0 || max_value > 255)
+		goto invalid_ppm;
+	c_max = 255 / max_value;
 
-	if(check_header[1] == '3')
-		for(z = 0; z < (gfx->Width * gfx->Height); z++) {
-			while(isspace(a = fgetc(ifile))); ungetc(a, ifile);
-			gfx->Data[z] = get_dec(ifile) * c_max;
-			while(isspace(a = fgetc(ifile))); ungetc(a, ifile);
-			gfx->Data[z] += (get_dec(ifile) * c_max) << 8;
-			while(isspace(a = fgetc(ifile))); ungetc(a, ifile);
-			gfx->Data[z] += (get_dec(ifile) * c_max) << 16;
+	if(check_header[1] == '3') {
+		for(z = 0; z < pixels; z++) {
+			if(skip_space_n_comments(ifile) < 0 ||
+			   (a = get_dec(ifile)) < 0 || a > max_value)
+				goto invalid_ppm;
+			gfx->Data[z] = a * c_max;
+			if(skip_space_n_comments(ifile) < 0 ||
+			   (a = get_dec(ifile)) < 0 || a > max_value)
+				goto invalid_ppm;
+			gfx->Data[z] += (a * c_max) << 8;
+			if(skip_space_n_comments(ifile) < 0 ||
+			   (a = get_dec(ifile)) < 0 || a > max_value)
+				goto invalid_ppm;
+			gfx->Data[z] += (a * c_max) << 16;
 		}
-	else if (check_header[1] == '6') {
-		while(isspace(a = fgetc(ifile))); ungetc(a, ifile);
-		for(z = 0; z < (gfx->Width * gfx->Height); z++) {
-			gfx->Data[z] = fgetc(ifile) * c_max;
-			gfx->Data[z] += (fgetc(ifile) * c_max) << 8;
-			gfx->Data[z] += (fgetc(ifile) * c_max) << 16;
+	} else if (check_header[1] == '6') {
+		a = fgetc(ifile);
+		if(a == EOF || !isspace((unsigned char)a))
+			goto invalid_ppm;
+		if(a == '\r') {
+			int next = fgetc(ifile);
+			if(next != '\n' && next != EOF && ungetc(next, ifile) == EOF)
+				goto invalid_ppm;
+		}
+		for(z = 0; z < pixels; z++) {
+			a = fgetc(ifile);
+			if(a == EOF)
+				goto invalid_ppm;
+			gfx->Data[z] = a * c_max;
+			a = fgetc(ifile);
+			if(a == EOF)
+				goto invalid_ppm;
+			gfx->Data[z] += (a * c_max) << 8;
+			a = fgetc(ifile);
+			if(a == EOF)
+				goto invalid_ppm;
+			gfx->Data[z] += (a * c_max) << 16;
 		}
 	} else {
 		if (stereograph_verbose) printf("FAILED\n");
 		fprintf(stderr, "unknown PPM magic!\n");
+		free(gfx->Data);
+		gfx->Data = NULL;
 		return GFX_ERROR_UNSUPP_FORMAT;
 	}
 
 	return 0;
 
+invalid_ppm:
+	free(gfx->Data);
+	gfx->Data = NULL;
+	fprintf(stderr, "invalid or truncated PPM image\n");
+	return GFX_ERROR_READ_ERROR;
 }
 
 
@@ -1041,8 +1146,7 @@ int GFX_Write_JPG (FILE *ofile, struct GFX_DATA *gfx)
     jpeg_finish_compress(&cinfo);
     jpeg_destroy_compress(&cinfo);
 
-    if (buffer)
-	free(buffer);
+    free(buffer);
 
     if (jerr.pub.num_warnings > 0) {	/* XXX */
 	fprintf(stderr, "JPEG warning, image may be corrupted\n");
@@ -1132,150 +1236,187 @@ int GFX_Write_PNG (FILE *ofile, struct GFX_DATA *gfx)
 
 int GFX_Read_TARGA (FILE *ifile, unsigned char *check_header, struct GFX_DATA *gfx)
 {
-	/* TARGA uses the Intel format for integer coding (low byte first) */
-
 	unsigned char header[20];
-	int x, y, *palette, c, l, s, z;
+	int *palette = NULL;
+	int color_map_origin, color_map_length, image_type, pixel_depth;
+	int x, y, value, packet, count, s;
+	size_t pixels, z;
+	int is_rle;
 
-	/* copy the preread check header to the real header */
-	memcpy(header, check_header, sizeof(char)*8);
-
-	/* reading all header information */
-	if(fread(header + 8, sizeof(char), 10, ifile) != 10) {
-		if(stereograph_verbose) printf("FAILED!\n"); else fprintf(stderr, "reading gfx data...FAILED;\n");
-		fprintf(stderr, "cannot read header! (file corrupt?)\n");
+	gfx->Data = NULL;
+	memcpy(header, check_header, 8);
+	if(fread(header + 8, 1, 10, ifile) != 10) {
+		fprintf(stderr, "cannot read Targa header (file corrupt?)\n");
 		return GFX_ERROR_READ_ERROR;
 	}
 
-	/* general measurements */
-	gfx->Width = (int)header[12] + (int)header[13]*256;
-	gfx->Height = (int)header[14] + (int)header[15]*256;
-	gfx->Data = (int*)malloc(gfx->Width*gfx->Height*sizeof(int));
-	if(!gfx->Data) {
-		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED;\n");
-		fprintf(stderr, "error allocating memory for image dimensions of %i * %i pixels in 32 bit\n", gfx->Width, gfx->Height);
-		fprintf(stderr, "debug header follows:\n");
-		for(x = 0; x < 20; x += 4)
-			fprintf(stderr, " %i, %i, %i, %i;\n", (int)header[x], (int)header[x + 1], (int)header[x + 2], (int)header[x + 3]);
-		return GFX_ERROR_MEMORY_PROBLEM;
-	}
+	gfx->Width = (int)header[12] | ((int)header[13] << 8);
+	gfx->Height = (int)header[14] | ((int)header[15] << 8);
+	if(gfx->Width <= 0 || gfx->Height <= 0 ||
+	   (size_t)gfx->Width > SIZE_MAX / (size_t)gfx->Height / sizeof(*gfx->Data))
+		goto invalid_targa;
+	pixels = (size_t)gfx->Width * (size_t)gfx->Height;
+	image_type = header[2];
+	pixel_depth = header[16];
+	is_rle = image_type == 9 || image_type == 10 || image_type == 11;
 
-	/* reading image identification field */
 	for(x = 0; x < header[0]; x++)
-		getc(ifile);
+		if(getc(ifile) == EOF)
+			goto invalid_targa;
 
-	/* reading palette data */
-	if((header[1] != 0) && ((header[5] + (header[6] << 8)) > 0) && (((header[3] + (header[4] << 8)) + (header[5] + (header[6] << 8))) <= 256)) {
-		palette = (int*)malloc(((header[3] + (header[4] << 8)) + (header[5] + (header[6] << 8))) * sizeof(int));
-		for(x = header[3] + (header[4] << 8); (x < (header[5] + (header[6] << 8))); x++)
-			GFX_Read_TARGA_RGB(ifile, (int)header[7], NULL, palette + x);
-	} else
-		palette = NULL;
-
-	if(((header[2] == 2) && (header[16] >= 16)) || (((header[2] == 1) || header[2] == 3) && (header[16] == 8))) {
-	/* type 1: 8 bit/palette, uncompressed; type 2: 16 bit++, uncompressed; type 3: 8 bit monocrome, uncompressed; */
-		if(header[17] & 32) {
-			for(y = 0; y < gfx->Height; y++) {
-				if(header[17] & 16)
-					for(x = gfx->Width - 1; x >= 0; x--)
-						GFX_Read_TARGA_RGB(ifile, (int)header[16], palette, gfx->Data + (y * gfx->Width) + x);
-				else
-					for(x = 0; x < gfx->Width; x++)
-						GFX_Read_TARGA_RGB(ifile, (int)header[16], palette, gfx->Data + (y * gfx->Width) + x);
-			}
-		} else {
-			for(y = gfx->Height - 1; y >= 0; y--) {
-				if(header[17] & 16)
-					for(x = gfx->Width - 1; x >= 0; x--)
-						GFX_Read_TARGA_RGB(ifile, (int)header[16], palette, gfx->Data + (y * gfx->Width) + x);
-				else
-					for(x = 0; x < gfx->Width; x++)
-						GFX_Read_TARGA_RGB(ifile, (int)header[16], palette, gfx->Data + (y * gfx->Width) + x);
-			}
-		}
-		/*if(stereograph_verbose) printf("gfx data read (%i*%i);\n", gfx->Width, gfx->Height);*/
-		free(palette);
-		return 0;
-	} else if(((header[2] == 10) && (header[16] >= 16)) || (((header[2] == 9) || header[2] == 11) && (header[16] == 8))) {
-	/* type 9: 8 bit/palette RLE; type 10: 16 bit++, RLE; type 11: 8 bit monocrome, RLE; */
-		for(z = 0; ((l = getc(ifile)) != EOF) && (z < (gfx->Height * gfx->Width)); ) {
-			if(l & 128) { /* compressed data follows */
-				l &= 127; /* extracting length */
-				GFX_Read_TARGA_RGB(ifile, (int)header[16], palette, &c);
-				for(s = 0; (s <= l); s++) {
-					x = z % gfx->Width;
-					y = (z - x) / gfx->Width;
-					if(header[17] & 16)
-						x = gfx->Width - 1 - x;
-					if(!(header[17] & 32))
-						y = gfx->Height - 1 - y;
-					if((x < gfx->Width) && (y < gfx->Height) && (x >= 0) && (y >= 0))
-						gfx->Data[(y * gfx->Width) + x] = c;
-					else
-						fprintf(stderr, "(%i, %i) => error\n", x, y);
-					z++;
-				}
-			} else { /* uncompressed data follows */
-				for(s = 0; (s <= l); s++) {
-					x = z % gfx->Width;
-					y = (z - x) / gfx->Width;
-					if(header[17] & 16)
-						x = gfx->Width - 1 - x;
-					if(!(header[17] & 32))
-						y = gfx->Height - 1 - y;
-					if((x < gfx->Width) && (y < gfx->Height) && (x >= 0) && (y >= 0))
-						GFX_Read_TARGA_RGB(ifile, (int)header[16], palette, gfx->Data + (y * gfx->Width) + x);
-					else
-						fprintf(stderr, "(%i, %i) => error\n", x, y);
-					z++;
-				}
-			}
-		}
-		/*if(stereograph_verbose) printf("gfx data read (%i*%i);\n", gfx->Width, gfx->Height);*/
-		free(palette);
-		return 0;
-	} else {
-		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED;\n");
-		fprintf(stderr, "Unsupported Targa Data Format %i@%i;\nOnly TARGA types 1, 2, 3 (uncompressed) and 9, 10, 11 (RLE) are supported;\n", header[2], header[16]);
-		free(palette);
-		return GFX_ERROR_UNSUPP_FORMAT;
+	color_map_origin = (int)header[3] | ((int)header[4] << 8);
+	color_map_length = (int)header[5] | ((int)header[6] << 8);
+	if(header[1] > 1)
+		goto unsupported_targa;
+	if(header[1] == 1) {
+		if(color_map_length <= 0 || color_map_origin + color_map_length > 256 ||
+		   (header[7] != 16 && header[7] != 24 && header[7] != 32))
+			goto unsupported_targa;
+		palette = (int *)malloc(256 * sizeof(*palette));
+		if(!palette)
+			return GFX_ERROR_MEMORY_PROBLEM;
+		for(x = color_map_origin; x < color_map_origin + color_map_length; x++)
+			if(GFX_Read_TARGA_RGB(ifile, header[7], NULL, 0, 0, palette + x) < 0)
+				goto invalid_targa;
 	}
+
+	if((image_type == 1 || image_type == 9) ?
+	       (pixel_depth != 8 || !palette) :
+	   (image_type == 3 || image_type == 11) ?
+	       (pixel_depth != 8) :
+	   (image_type == 2 || image_type == 10) ?
+	       (pixel_depth != 16 && pixel_depth != 24 && pixel_depth != 32) : 1)
+		goto unsupported_targa;
+
+	gfx->Data = (int *)malloc(pixels * sizeof(*gfx->Data));
+	if(!gfx->Data)
+		goto memory_error_targa;
+
+	if(!is_rle) {
+		for(z = 0; z < pixels; z++) {
+			if(GFX_Read_TARGA_RGB(ifile, pixel_depth, palette,
+			                      color_map_origin, color_map_length, &value) < 0)
+				goto invalid_targa;
+			x = (int)(z % (size_t)gfx->Width);
+			y = (int)(z / (size_t)gfx->Width);
+			if(header[17] & 16)
+				x = gfx->Width - 1 - x;
+			if(!(header[17] & 32))
+				y = gfx->Height - 1 - y;
+			gfx->Data[(size_t)y * (size_t)gfx->Width + (size_t)x] = value;
+		}
+	} else {
+		for(z = 0; z < pixels; ) {
+			packet = getc(ifile);
+			if(packet == EOF)
+				goto invalid_targa;
+			count = (packet & 127) + 1;
+			if((size_t)count > pixels - z)
+				goto invalid_targa;
+
+			if(packet & 128) {
+				if(GFX_Read_TARGA_RGB(ifile, pixel_depth, palette,
+				                      color_map_origin, color_map_length, &value) < 0)
+					goto invalid_targa;
+				for(s = 0; s < count; s++, z++) {
+					x = (int)(z % (size_t)gfx->Width);
+					y = (int)(z / (size_t)gfx->Width);
+					if(header[17] & 16)
+						x = gfx->Width - 1 - x;
+					if(!(header[17] & 32))
+						y = gfx->Height - 1 - y;
+					gfx->Data[(size_t)y * (size_t)gfx->Width + (size_t)x] = value;
+				}
+			} else {
+				for(s = 0; s < count; s++, z++) {
+					if(GFX_Read_TARGA_RGB(ifile, pixel_depth, palette,
+					                      color_map_origin, color_map_length, &value) < 0)
+						goto invalid_targa;
+					x = (int)(z % (size_t)gfx->Width);
+					y = (int)(z / (size_t)gfx->Width);
+					if(header[17] & 16)
+						x = gfx->Width - 1 - x;
+					if(!(header[17] & 32))
+						y = gfx->Height - 1 - y;
+					gfx->Data[(size_t)y * (size_t)gfx->Width + (size_t)x] = value;
+				}
+			}
+		}
+	}
+
+	free(palette);
+	return 0;
+
+unsupported_targa:
+	free(palette);
+	fprintf(stderr, "unsupported Targa data format %i@%i\n", header[2], header[16]);
+	return GFX_ERROR_UNSUPP_FORMAT;
+
+memory_error_targa:
+	free(palette);
+	fprintf(stderr, "error allocating memory for Targa image\n");
+	return GFX_ERROR_MEMORY_PROBLEM;
+
+invalid_targa:
+	free(palette);
+	free(gfx->Data);
+	gfx->Data = NULL;
+	fprintf(stderr, "invalid or truncated Targa image\n");
+	return GFX_ERROR_READ_ERROR;
 }
 
 
-int GFX_Read_TARGA_RGB(FILE *ifile, int bits, int *palette, int *c) {
-	static int a, r, g, b, z1, z2;
-	a = 0;
+int GFX_Read_TARGA_RGB(FILE *ifile, int bits, int *palette,
+                       int palette_origin, int palette_length, int *c)
+{
+	int first, second, red, green, blue;
+
+	if(!c)
+		return -1;
 	if(bits == 8) {
-		if(palette)
-			(*c) = palette[(int)getc(ifile)];
-		else
-			(*c) = (int)getc(ifile) * 65793;  /* 65793 = (1+256+65536) */
-	} else if(bits == 16) {	   
-			z1 = getc(ifile);
-			z2 = getc(ifile);	   
-			r = (int)((255.0/31.0) * (float)((z1 & 124) / 4) );  /* 124 = 64 + 32 + 16 + 8 + 4 */
-			g = (int)((255.0/31.0) * (float)(((z1 & 3) << 3) | ((z2 & 224) / 32)) );  /* 224 = 128 + 64 + 32 */
-			b = (int)((255.0/31.0) * (float)(z2 & 31) );
-#if __BYTE_ORDER == __BIG_ENDIAN	   
-			(*c) = (r << 16) + (g << 8) + b;
-#else	   
-			(*c) = r + (g << 8) + (b << 16);
-#endif	   
-			a = z1 & 128;
+		first = getc(ifile);
+		if(first == EOF)
+			return -1;
+		if(palette) {
+			if(first < palette_origin || first >= palette_origin + palette_length)
+				return -1;
+			*c = palette[first];
 		} else {
-			r = getc(ifile);
-			g = getc(ifile);
-			b = getc(ifile);
-#if __BYTE_ORDER == __BIG_ENDIAN	   
-			(*c) = (r << 16) + (g << 8) + b;
-#else	   
-			(*c) = r + (g << 8) + (b << 16);
-#endif	   
-			if(bits == 32)
-				a = getc(ifile);
+			*c = first * 65793;
 		}
-	return a; /* attribute (alpha/transparency information, 32 bit only) */
+		return 0;
+	}
+	if(bits == 16) {
+		first = getc(ifile);
+		second = getc(ifile);
+		if(first == EOF || second == EOF)
+			return -1;
+		red = (int)((255.0 / 31.0) * (float)((first & 124) / 4));
+		green = (int)((255.0 / 31.0) * (float)(((first & 3) << 3) | ((second & 224) / 32)));
+		blue = (int)((255.0 / 31.0) * (float)(second & 31));
+#if __BYTE_ORDER == __BIG_ENDIAN	   
+		*c = (red << 16) + (green << 8) + blue;
+#else	   
+		*c = red + (green << 8) + (blue << 16);
+#endif	   
+		return 0;
+	}
+	if(bits == 24 || bits == 32) {
+		red = getc(ifile);
+		green = getc(ifile);
+		blue = getc(ifile);
+		if(red == EOF || green == EOF || blue == EOF)
+			return -1;
+#if __BYTE_ORDER == __BIG_ENDIAN	   
+		*c = (red << 16) + (green << 8) + blue;
+#else	   
+		*c = red + (green << 8) + (blue << 16);
+#endif	   
+		if(bits == 32 && getc(ifile) == EOF)
+			return -1;
+		return 0;
+	}
+	return -1;
 }
 
 /* writes all gfx data to stdout, preceded by the resolution of gfx data - everything 32 bit wide */
@@ -1607,6 +1748,40 @@ XPointer               a;
         return (True);
 }
 
+static void launch_xpaint(void)
+{
+    pid_t launcher = fork();
+
+    if (launcher == 0) {
+        pid_t cleanup = fork();
+        pid_t editor;
+        char *arguments[] = {"xpaint", "stereo.png", NULL};
+
+        if (cleanup < 0)
+            _exit(127);
+        if (cleanup > 0)
+            _exit(0);
+
+        int result = posix_spawnp(&editor, arguments[0], NULL, NULL, arguments, environ);
+        if (result != 0) {
+            errno = result;
+            perror(arguments[0]);
+            unlink("stereo.png");
+            _exit(127);
+        }
+        while (waitpid(editor, NULL, 0) < 0 && errno == EINTR)
+            ;
+        unlink("stereo.png");
+        _exit(0);
+    }
+    if (launcher < 0) {
+        perror("fork");
+        return;
+    }
+    while (waitpid(launcher, NULL, 0) < 0 && errno == EINTR)
+        ;
+}
+
 int GFX_Write_X11 (FILE * ofile, struct GFX_DATA *gfx)
 {
         static char *gfx_msg[GFX_IO_C+1] = {
@@ -1804,8 +1979,7 @@ int GFX_Write_X11 (FILE * ofile, struct GFX_DATA *gfx)
 		}
                 if (ev.type == ButtonPress) {
 		    if (!do_print) do_print = 1;
-		    else
-		    if (do_print) do_print = 2;
+		    else do_print = 2;
 		}
 		if (ev.type == ButtonRelease && do_print) {
 		    if (do_print == 1) 
@@ -1819,7 +1993,7 @@ int GFX_Write_X11 (FILE * ofile, struct GFX_DATA *gfx)
 		        if (j == 0) do_print = 0;
 		        else
 			if (j>0 && j<GFX_IO_C) {
-			    sprintf(name, "Saving into : stereo%s", gfx_msg[j]+8);
+			    snprintf(name, sizeof(name), "Saving into : stereo%s", gfx_msg[j]+8);
 		            XSetForeground(dpy, gc, black);
 		            XFillRectangle(dpy, win, gc, 0, 
 					   gfx->Height-30, 190, 30);
@@ -1830,9 +2004,8 @@ int GFX_Write_X11 (FILE * ofile, struct GFX_DATA *gfx)
 			    GFX_Write_File(name+14, j, gfx);			   
 		        }
 			if (j==GFX_IO_C) {
-			    GFX_Write_File("stereo.png", GFX_IO_PNG, gfx);
-			    sprintf(name, "xpaint stereo.png ; rm -f stereo.png &");
-			    system(name);
+			    if (!GFX_Write_File("stereo.png", GFX_IO_PNG, gfx))
+			        launch_xpaint();
 			}
 		        if (do_print) continue;			   
 		    }

@@ -78,7 +78,8 @@ int GFX_Read_JPG (FILE *ifile, unsigned char* check_header, struct GFX_DATA *gfx
 int GFX_Read_PNG (FILE *ifile, unsigned char* check_header, struct GFX_DATA *gfx);
 int GFX_Read_PPM (FILE *ifile, unsigned char* check_header, struct GFX_DATA *gfx);
 int GFX_Read_TARGA (FILE *ifile, unsigned char* check_header, struct GFX_DATA *gfx);
-int GFX_Read_TARGA_RGB(FILE *ifile, int bits, int *palette, int *c);
+int GFX_Read_TARGA_RGB(FILE *ifile, int bits, int *palette,
+                       int palette_origin, int palette_length, int *c);
 
 int GFX_Write_X11 (FILE *ofile, struct GFX_DATA *gfx);
 int GFX_Write_JPG (FILE *ofile, struct GFX_DATA *gfx);

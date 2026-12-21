@@ -21,6 +21,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <limits.h>
 
 #define STEREOGRAPH_VERSION "0.33b"
 
@@ -40,6 +42,24 @@ char *stereograph_include_dir = NULL;
 #define PACKAGE_DATA_DIR "/usr/share/stereograph"
 #endif
 
+static char default_include_dir[sizeof(PACKAGE_DATA_DIR) + sizeof("/include") - 1];
+
+static int parse_int_arg(const char *text, int *value)
+{
+        char *end;
+        long parsed;
+
+        errno = 0;
+        parsed = strtol(text, &end, 10);
+        if (errno == ERANGE || end == text || *end != '\0' ||
+            parsed < INT_MIN || parsed > INT_MAX) {
+                fprintf(stderr, "invalid integer argument '%s'\n", text);
+                return 0;
+        }
+        *value = (int)parsed;
+        return 1;
+}
+
 
 /* control for the default binary */
 int main (int argc, char **argv) {
@@ -57,8 +77,8 @@ int stereograph_main(int argc, char **argv) {
 
 	stereograph_verbose = 0;
 	stereograph_error = 0;
-        stereograph_include_dir = malloc(strlen(PACKAGE_DATA_DIR)+20);
-        sprintf(stereograph_include_dir, "%s/include", PACKAGE_DATA_DIR);
+        snprintf(default_include_dir, sizeof(default_include_dir), "%s/include", PACKAGE_DATA_DIR);
+        stereograph_include_dir = default_include_dir;
 		
 	stereograph_param_init(&stereograph_params);
 
@@ -396,8 +416,8 @@ int stereograph_parse_args (struct STEREOGRAPH_PARAMS *pParams, int argc, char *
 							pParams->Output_Format = GFX_IO_PPM;
 						else if(!strcasecmp(argv[z], "tga"))
 							pParams->Output_Format = GFX_IO_TARGA;
-						else
-							pParams->Output_Format = atoi(argv[z]);
+						else if (!parse_int_arg(argv[z], &pParams->Output_Format))
+							return STEREOGRAPH_ERROR;
 					} else {
 					        fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);
 						return STEREOGRAPH_ERROR;
@@ -413,18 +433,20 @@ int stereograph_parse_args (struct STEREOGRAPH_PARAMS *pParams, int argc, char *
 					}
 					break;
 
-			 	case 'x' :
-					if (z < (argc - 1))
-					        pParams->Renderer_Params.StartX = atoi(argv[++z]);
-					else {
+				case 'x' :
+					if (z < (argc - 1)) {
+						if (!parse_int_arg(argv[++z], &pParams->Renderer_Params.StartX))
+							return STEREOGRAPH_ERROR;
+					} else {
 					        fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);
 						return STEREOGRAPH_ERROR;
 					}
 					break;
 				case 'y' :
-					if (z < (argc - 1))
-					        pParams->Renderer_Params.StartY = atoi(argv[++z]);
-					else {
+					if (z < (argc - 1)) {
+						if (!parse_int_arg(argv[++z], &pParams->Renderer_Params.StartY))
+							return STEREOGRAPH_ERROR;
+					} else {
 					        fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);
 						return STEREOGRAPH_ERROR;
 					}
@@ -454,25 +476,28 @@ int stereograph_parse_args (struct STEREOGRAPH_PARAMS *pParams, int argc, char *
 					}
 					break;
 				case 'a' :
-					if (z < (argc - 1))
-					        pParams->Renderer_Params.AA = atoi(argv[++z]);
-					else {
+					if (z < (argc - 1)) {
+						if (!parse_int_arg(argv[++z], &pParams->Renderer_Params.AA))
+							return STEREOGRAPH_ERROR;
+					} else {
 					        fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);
 						return STEREOGRAPH_ERROR;
 					}
 					break;
 				case 'z' :
-					if (z < (argc - 1))
-					        pParams->Renderer_Params.Zoom = atoi(argv[++z]);
-					else {
+					if (z < (argc - 1)) {
+						if (!parse_int_arg(argv[++z], &pParams->Renderer_Params.Zoom))
+							return STEREOGRAPH_ERROR;
+					} else {
 					        fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);
 						return STEREOGRAPH_ERROR;
 					}
 					break;
 				case 'w' :
-					if (z < (argc - 1))
-					        pParams->Texture_Width_To_Use = atoi(argv[++z]);
-					else {
+					if (z < (argc - 1)) {
+						if (!parse_int_arg(argv[++z], &pParams->Texture_Width_To_Use))
+							return STEREOGRAPH_ERROR;
+					} else {
 					        fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);
 						return STEREOGRAPH_ERROR;
 					}
@@ -485,8 +510,8 @@ int stereograph_parse_args (struct STEREOGRAPH_PARAMS *pParams, int argc, char *
 							pParams->T_Base_Level = GFX_T_BACK_LEVEL;
 						else if(!strcmp(argv[z], "none"))
 							pParams->T_Base_Level = GFX_T_NO_LEVEL;
-						else
-							pParams->T_Base_Level = atoi(argv[z]);
+						else if (!parse_int_arg(argv[z], &pParams->T_Base_Level))
+							return STEREOGRAPH_ERROR;
 					} else {
 						fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);  return STEREOGRAPH_ERROR;
 					}
@@ -533,7 +558,13 @@ int stereograph_parse_args (struct STEREOGRAPH_PARAMS *pParams, int argc, char *
 				case 'T' :
 					fprintf(stderr, "the T option is obsolete, please take a look to the ChangeLog or the README.\n");
 					if(z > 1) { fprintf(stderr, "invalid argument '%c';\nthe T descriptor must PRECEED any argument!\n", argv[z][s]);  return STEREOGRAPH_ERROR; }
-					if (z < (argc - 1)) pParams->Renderer_Params.T_Layers = atoi(argv[++z]); else { fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);  return STEREOGRAPH_ERROR; }
+					if (z < (argc - 1)) {
+						if (!parse_int_arg(argv[++z], &pParams->Renderer_Params.T_Layers))
+							return STEREOGRAPH_ERROR;
+					} else {
+						fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);
+						return STEREOGRAPH_ERROR;
+					}
 					break;
 				case 'V' :
 				        /* print version info */
