@@ -20,6 +20,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <ctype.h>
@@ -387,23 +388,39 @@ double min(double x, double y)
 
 void init_graphic_window(int w, int h, int mode)
 {
-     int s;
+     size_t pixels;
+     int *data, *colors = NULL;
+
+     if (!global_gfx || w <= 0 || h <= 0 ||
+         (size_t)w > SIZE_MAX / (size_t)h / sizeof(*data)) {
+         fprintf(stderr, "cannot initialize graphics window with invalid dimensions or target\n");
+         width = height = 0;
+         auxil = 0;
+         pixel_color = NULL;
+         return;
+     }
+
+     pixels = (size_t)w * (size_t)h;
+     data = (int *)calloc(pixels, sizeof(*data));
+     if (mode)
+         colors = (int *)calloc(pixels, sizeof(*colors));
+     if (!data || (mode && !colors)) {
+         fprintf(stderr, "cannot allocate graphics window data\n");
+         free(data);
+         free(colors);
+         width = height = 0;
+         auxil = 0;
+         pixel_color = NULL;
+         return;
+     }
 
      width = w;
      height = h;
      auxil = mode;
-     s = width * height * sizeof(int);
-      
      global_gfx->Width = width;
      global_gfx->Height = height;
-     global_gfx->Data = (int*)malloc(s);
-     memset(global_gfx->Data, 0, s);
-   
-     if (auxil) {
-	 pixel_color = (int *)malloc(s);
-         memset(pixel_color, 0, s);
-     } else
-         pixel_color = global_gfx->Data;
+     global_gfx->Data = data;
+     pixel_color = mode ? colors : data;
 }
 
 void translation(double a, double b, double c)
@@ -620,6 +637,11 @@ void set_range(char c, double u1, double u2)
 void set_grey_levels()
 {
     int x, y, k, p;
+
+    if (!global_gfx || !global_gfx->Data || !pixel_color) {
+        fprintf(stderr, "graphics window is not initialized\n");
+        return;
+    }
    
     for (y=0; y<height; y++)
     for (x=0; x<width; x++) {
@@ -633,6 +655,10 @@ void set_grey_levels()
 void set_color_levels()
 {
     if (!auxil) return;
+    if (!global_gfx || !global_gfx->Data || !pixel_color) {
+        fprintf(stderr, "graphics window is not initialized\n");
+        return;
+    }
     memcpy(global_gfx->Data, pixel_color, width*height*sizeof(int));
 }
 
@@ -1363,6 +1389,7 @@ int fdata_to_GFX(float *datafield[5], struct GFX_DATA *gfx) {
 float c_sin(int a, float b) {
 	static float *sincache = NULL;
 	static float cb = 0.0, maxb = 0.0;
+	static int cache_warning_shown = 0;
 
 	if((int)b <= 0) {
 		free(sincache);
@@ -1372,9 +1399,18 @@ float c_sin(int a, float b) {
 	} else {
 		if(cb != b) {
 			if (maxb < b) {
-				sincache = (float*)realloc(sincache, (int)b * sizeof(float));
+				float *new_sincache = (float*)realloc(sincache, (int)b * sizeof(float));
+				if (!new_sincache) {
+					if (!cache_warning_shown) {
+						fprintf(stderr, "cannot allocate sine cache; computing values directly\n");
+						cache_warning_shown = 1;
+					}
+					return sin(PI * (1.5 + ((float)a / b)));
+				}
+				sincache = new_sincache;
 				maxb = b;
 			}
+			cache_warning_shown = 0;
 			for(cb = 0.0; cb < b; cb += 1.0)
 				sincache[(int)cb] = sin(PI * (1.5 + (cb / b)));
 			cb = b;
@@ -1583,12 +1619,12 @@ int GFX_Write_X11 (FILE * ofile, struct GFX_DATA *gfx)
 	};
         char name[256];
 	Display *dpy;
-        Window root, win;
-        XImage * image;
-        Pixmap pixmap;
+        Window root, win = None;
+        XImage * image = NULL;
+        Pixmap pixmap = None;
         Visual * visual;
-        Colormap cmap;
-        GC gc;
+        Colormap cmap = None;
+        GC gc = NULL;
         int scr;
         int bigendian;
         int p, x, y, z, t;
@@ -1599,7 +1635,7 @@ int GFX_Write_X11 (FILE * ofile, struct GFX_DATA *gfx)
         unsigned char r, g, b;
         Pixel black, white;
         XGCValues gcv;
-        XFontStruct *font;
+        XFontStruct *font = NULL;
         XEvent ev;
         XColor xc;
         Atom wm_delete_window, wm_protocols;
@@ -1619,10 +1655,14 @@ int GFX_Write_X11 (FILE * ofile, struct GFX_DATA *gfx)
         black = BlackPixel(dpy, scr);
         white = WhitePixel(dpy, scr);
         font = XLoadQueryFont(dpy, "7x13");
+        if (!font)
+            goto memory_error;
    
 	gcv.background = black;
 	gcv.foreground = white;
         gc = XCreateGC(dpy, root, GCForeground | GCBackground, &gcv);
+        if (!gc)
+            goto memory_error;
         XSetFont(dpy, gc, font->fid);
 
         depth = DefaultDepth(dpy, scr);
@@ -1639,16 +1679,29 @@ int GFX_Write_X11 (FILE * ofile, struct GFX_DATA *gfx)
         win = XCreateSimpleWindow(dpy, root,
 			    50, 50, gfx->Width, gfx->Height, 0,
 		            white, black);
+        if (win == None)
+            goto memory_error;
         pixmap = XCreatePixmap(dpy, root, gfx->Width, gfx->Height, depth);
+        if (pixmap == None)
+            goto memory_error;
         image = XCreateImage(dpy, visual, depth,
                     ZPixmap, 0, NULL, 
                     gfx->Width, gfx->Height, color_pad, 0);
+        if (!image || gfx->Height <= 0 || image->bytes_per_line <= 0 ||
+            (size_t)gfx->Height > SIZE_MAX / (size_t)image->bytes_per_line)
+            goto memory_error;
         z = 0;
-        image->data = malloc(gfx->Height*image->bytes_per_line);
+        image->data = malloc((size_t)gfx->Height * (size_t)image->bytes_per_line);
+        if (!image->data)
+            goto memory_error;
    
         if (depth<=8) {
             cmap = XCreateColormap(dpy, root, visual, AllocNone);
-	    ind = (char *) malloc(252);
+            if (cmap == None)
+                goto memory_error;
+	    ind = (unsigned char *) malloc(252);
+            if (!ind)
+                goto memory_error;
             xc.flags = DoRed | DoGreen | DoBlue;
 	    for (b = 0; b < 6; b++)
 	    for (g = 0; g < 7; g++)
@@ -1807,6 +1860,24 @@ int GFX_Write_X11 (FILE * ofile, struct GFX_DATA *gfx)
 	     usleep(50000);
 	}
         exit(-1);
+
+memory_error:
+        fprintf(stderr, "cannot allocate X11 image resources\n");
+        free(ind);
+        if (image)
+            XDestroyImage(image);
+        if (cmap != None)
+            XFreeColormap(dpy, cmap);
+        if (pixmap != None)
+            XFreePixmap(dpy, pixmap);
+        if (win != None)
+            XDestroyWindow(dpy, win);
+        if (gc)
+            XFreeGC(dpy, gc);
+        if (font)
+            XFreeFont(dpy, font);
+        XCloseDisplay(dpy);
+        return GFX_ERROR_MEMORY_PROBLEM;
 }
 
 #endif /* X11GUI */
