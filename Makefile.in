@@ -1,8 +1,8 @@
 # no need to change anything below here
 #----------------------------------------------------------
 
-SRC0 = stereograph.c renderer.c gfxio.c
-OBJ0 = stereograph.o renderer.o gfxio.o
+SRC0 = stereograph.c renderer.c gfxio.c video.c
+OBJ0 = stereograph.o renderer.o gfxio.o video.o
 
 all: stereograph
 
@@ -12,6 +12,7 @@ stereograph: $(OBJ0)
 stereograph.o: stereograph.c stereograph.h renderer.h gfxio.h globals.h
 renderer.o: renderer.c renderer.h globals.h
 gfxio.o: gfxio.c gfxio.h renderer.h globals.h
+video.o: video.c stereograph.h renderer.h gfxio.h globals.h
 
 
 install:

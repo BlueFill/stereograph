@@ -181,8 +181,8 @@ fi
 
 CC="${CC:-gcc}"
 LIBS=(-ljpeg -lpng -lz -lm -lX11 -ldl)
-SRC=(stereograph.c renderer.c gfxio.c)
-SRCALL=(stereograph.c renderer.c gfxio.c stereograph.h renderer.h gfxio.h globals.h)
+SRC=(stereograph.c renderer.c gfxio.c video.c)
+SRCALL=(stereograph.c renderer.c gfxio.c video.c stereograph.h renderer.h gfxio.h globals.h)
 
 CFLAGS_BASE=(-std=gnu11 -Wall -Wextra -Wpedantic -Wshadow -Wformat=2 -Wundef -Wcast-align \
              -Wstrict-prototypes -Wmissing-prototypes -Wnull-dereference -Wjump-misses-init \

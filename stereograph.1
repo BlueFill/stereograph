@@ -45,6 +45,15 @@ format to use is deduced from the filename given if not overridden by
 are supported. If not given, \fBstereograph\fP will write the image in PPM
 or the format given with \fB-f\fP format to the standard output.
 .P
+Video input and output are selected by using video filenames for both
+\fB-b\fP and \fB-o\fP (for example, \*rqinput.mp4\*(lq and
+\*rqoutput.mp4\*(lq). The external \fBffmpeg\fP and \fBffprobe\fP programs
+must be available on \fBPATH\fP. Video frames are rendered as depth maps;
+a static texture or a random texture may be used, but transparent-layer
+rendering is not supported. An input audio stream is carried into the
+output when present. The output container and codecs are selected by
+\fBffmpeg\fP from the output filename extension.
+.P
 
 
 .SH OPTIONS

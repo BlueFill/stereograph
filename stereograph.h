@@ -21,6 +21,8 @@
 #define STEREOGRAPH_QUIT  -256
 #define STEREOGRAPH_ERROR  -32
 
+#include <stdio.h>
+
 
 /* the following struct forces to include renderer.h before being included itself  */
 /* STEREOGRAPH_PARAMS
@@ -78,6 +80,7 @@ struct STEREOGRAPH_PARAMS {
         char **T_Base_File_Name;
         char **T_Texture_File_Name;
         int Output_Format;
+        FILE *Video_Output;
 
         /* base manipulator */
 	int Base_Invert;
@@ -103,6 +106,8 @@ struct STEREOGRAPH_PARAMS {
 /* public */
 int stereograph_main(int argc, char **argv);
 int stereograph_run(struct STEREOGRAPH_PARAMS *pParams);
+int stereograph_video_is_requested(const struct STEREOGRAPH_PARAMS *pParams);
+int stereograph_video_run(struct STEREOGRAPH_PARAMS *pParams);
 
 
 /* private */

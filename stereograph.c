@@ -130,6 +130,9 @@ int stereograph_run(struct STEREOGRAPH_PARAMS *pParams) {
 
 	if(stereograph_verbose) printf("Stereograph for linux Version %s\n", STEREOGRAPH_VERSION);
 
+	if(stereograph_video_is_requested(pParams))
+		return stereograph_video_run(pParams);
+
 	last_error = stereograph_gfx_prepare(pParams);
 	if(!last_error)
 	        /* if all gfx data is ready, we process it */
@@ -339,13 +342,21 @@ int stereograph_gfx_process(struct STEREOGRAPH_PARAMS *pParams) {
 	}
 
 	if(stereograph_verbose) printf("writing stereogram to disk...");
-	if(!GFX_Write_File(pParams->Stereo_File_Name, pParams->Output_Format, &(pParams->GFX_Stereo) ) && stereograph_verbose)
+	if(pParams->Video_Output) {
+		last_error = GFX_Write_PPM(pParams->Video_Output, &(pParams->GFX_Stereo));
+		if(ferror(pParams->Video_Output))
+			last_error = GFX_ERROR_WRITE_ERROR;
+	} else {
+		last_error = GFX_Write_File(pParams->Stereo_File_Name, pParams->Output_Format,
+		                            &(pParams->GFX_Stereo));
+	}
+	if(!last_error && stereograph_verbose)
 		printf("completed;\n");
 
 	/* the job is done, clean the mem */
 	Renderer_Close( &(pParams->Renderer_Data) );
 
-	return 0;
+	return last_error ? STEREOGRAPH_ERROR : 0;
 }
 
 
@@ -359,6 +370,7 @@ void stereograph_param_init(struct STEREOGRAPH_PARAMS *pParams) {
         pParams->Stereo_File_Name = NULL;
         pParams->T_Base_File_Name = NULL;
         pParams->T_Texture_File_Name = NULL;
+        pParams->Video_Output = NULL;
    
 #ifdef X11GUI   
         pParams->Output_Format = GFX_IO_X11;

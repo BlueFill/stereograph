@@ -124,6 +124,17 @@ this range up to 24 bits (16.7 millions) or even more, feel free.
   if no output file is specified stereograph writes the graphics data
   straight to stdout.
 
+  Video files are supported when both the base (`-b`) and output (`-o`)
+  names use a video extension such as `.mp4`, `.mkv`, `.mov`, `.avi` or
+  `.webm`. The `ffmpeg` and `ffprobe` executables must be available on
+  `PATH`; they are launched as external programs and are not linked into
+  Stereograph. Video frames use the same depth-map processing as still
+  images. A static texture (`-t`) or random texture (`-w`) can be used;
+  transparent-layer rendering is not supported for video. Audio is carried
+  into the output when present, and FFmpeg selects codecs based on the
+  output extension. The video frame rate is taken from the input's average
+  frame rate. The `-f` option only applies to still-image output.
+
 - -f [output format: tga/png/ppm/jpg]
 
   This optional argument let's you choose the output format Stereograph
