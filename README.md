@@ -133,7 +133,10 @@ this range up to 24 bits (16.7 millions) or even more, feel free.
   transparent-layer rendering is not supported for video. Audio is carried
   into the output when present, and FFmpeg selects codecs based on the
   output extension. The video frame rate is taken from the input's average
-  frame rate. The `-f` option only applies to still-image output.
+  frame rate. Progress shows the rendered frame count and, when available,
+  the total frame count; interactive terminals update every frame, while
+  other output streams report periodically. The `-f` option only applies
+  to still-image output.
 
 - -f [output format: tga/png/ppm/jpg]
 

@@ -129,19 +129,35 @@ static int valid_frame_rate(const char *rate)
 	return !errno && end != rate && *end == '\0' && denominator != 0;
 }
 
-static int probe_frame_rate(const char *input, char *rate, size_t rate_size)
+static int parse_frame_count(const char *value, unsigned long long *frames)
+{
+	char *end;
+	unsigned long long parsed;
+
+	errno = 0;
+	parsed = strtoull(value, &end, 10);
+	if(errno || end == value || *end != '\0' || parsed == 0)
+		return 0;
+	*frames = parsed;
+	return 1;
+}
+
+static int probe_video_info(const char *input, char *rate, size_t rate_size,
+                            unsigned long long *total_frames)
 {
 	char *arguments[] = {
 		"ffprobe", "-v", "error", "-select_streams", "v:0",
-		"-show_entries", "stream=avg_frame_rate,r_frame_rate",
-		"-of", "default=noprint_wrappers=1:nokey=1", (char *)input, NULL
+		"-show_entries", "stream=avg_frame_rate,r_frame_rate,nb_frames",
+		"-of", "default=noprint_wrappers=1", (char *)input, NULL
 	};
 	int output_fd, result = -1;
 	pid_t child;
 	FILE *output;
 	size_t length;
-	char candidate[64];
+	char candidate[128], *value, *equals;
+	int has_average_rate = 0;
 
+	*total_frames = 0;
 	if(spawn_pipe_child(arguments, STDOUT_FILENO, &output_fd, &child) != 0)
 		return -1;
 	output = fdopen(output_fd, "r");
@@ -154,12 +170,21 @@ static int probe_frame_rate(const char *input, char *rate, size_t rate_size)
 	while(fgets(candidate, sizeof(candidate), output)) {
 		length = strcspn(candidate, "\r\n");
 		candidate[length] = '\0';
-		if(valid_frame_rate(candidate)) {
-			if(length < rate_size) {
-				memcpy(rate, candidate, length + 1);
+		equals = strchr(candidate, '=');
+		if(!equals)
+			continue;
+		*equals = '\0';
+		value = equals + 1;
+		if(!strcmp(candidate, "nb_frames")) {
+			parse_frame_count(value, total_frames);
+		} else if(!strcmp(candidate, "avg_frame_rate") ||
+		          (!has_average_rate && !strcmp(candidate, "r_frame_rate"))) {
+			if(valid_frame_rate(value) && strlen(value) < rate_size) {
+				memcpy(rate, value, strlen(value) + 1);
 				result = 0;
+				if(!strcmp(candidate, "avg_frame_rate"))
+					has_average_rate = 1;
 			}
-			break;
 		}
 	}
 	if(result != 0) {
@@ -220,9 +245,11 @@ int stereograph_video_run(struct STEREOGRAPH_PARAMS *pParams)
 	FILE *decoded = NULL, *encoded = NULL;
 	pid_t decoder = -1, encoder = -1;
 	int decoded_fd = -1, encoded_fd = -1;
-	int result = STEREOGRAPH_ERROR, frame_result, frames = 0, frame_error = 0;
+	int result = STEREOGRAPH_ERROR, frame_result, frame_error = 0;
 	int frame_width = 0, frame_height = 0;
 	int texture_ready = 0, decoder_status = -1, encoder_status = -1;
+	int show_progress;
+	unsigned long long frames = 0, total_frames = 0;
 	size_t argument_count;
 
 	if(!pParams->Base_File_Name || !pParams->Stereo_File_Name ||
@@ -243,7 +270,8 @@ int stereograph_video_run(struct STEREOGRAPH_PARAMS *pParams)
 		fprintf(stderr, "video input and output must be different files\n");
 		return STEREOGRAPH_ERROR;
 	}
-	if(probe_frame_rate(pParams->Base_File_Name, frame_rate, sizeof(frame_rate)) != 0)
+	if(probe_video_info(pParams->Base_File_Name, frame_rate, sizeof(frame_rate),
+	                    &total_frames) != 0)
 		return STEREOGRAPH_ERROR;
 
 	if(pParams->Texture_File_Name) {
@@ -330,6 +358,7 @@ int stereograph_video_run(struct STEREOGRAPH_PARAMS *pParams)
 	}
 	decoded_fd = -1;
 
+	show_progress = isatty(STDERR_FILENO);
 	while((frame_result = read_ppm_frame(decoded, pParams->GFX_Base)) > 0) {
 		if(!frames) {
 			frame_width = pParams->GFX_Base->Width;
@@ -376,7 +405,22 @@ int stereograph_video_run(struct STEREOGRAPH_PARAMS *pParams)
 		free(pParams->GFX_Base->Data);
 		pParams->GFX_Base->Data = NULL;
 		frames++;
+		if(show_progress) {
+			if(total_frames)
+				fprintf(stderr, "\rRendered frame %llu/%llu", frames, total_frames);
+			else
+				fprintf(stderr, "\rRendered frame %llu", frames);
+			fflush(stderr);
+		} else if(frames == 1 || frames % 25 == 0 ||
+		          (total_frames && frames == total_frames)) {
+			if(total_frames)
+				fprintf(stderr, "Rendered frame %llu/%llu\n", frames, total_frames);
+			else
+				fprintf(stderr, "Rendered frame %llu\n", frames);
+		}
 	}
+	if(show_progress && frames)
+		fputc('\n', stderr);
 	if(frame_result < 0 || frame_error)
 		goto close_decoder;
 	if(ferror(decoded)) {
