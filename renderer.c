@@ -133,11 +133,17 @@ int Renderer_Initialize(struct RENDERER_DATA *renderer, struct RENDERER_PARAMS *
 	   !renderer->pGFX_Stereo)
 		return RENDERER_ERROR_INIT_MEMORY_PROBLEM;
 	if(renderer->pGFX_Base->Width <= 0 || renderer->pGFX_Base->Height <= 0 ||
-	   renderer->pGFX_Texture->Width <= 0 || renderer->pGFX_Texture->Height <= 0 ||
-	   params->StartY < 0)
+	   renderer->pGFX_Texture->Width <= 0 || renderer->pGFX_Texture->Height <= 0)
 		return RENDERER_ERROR_INIT_ILLEGAL_BASE_TEX_RES;
+	if(params->StartY < 0)
+		return RENDERER_ERROR_INIT_ILLEGAL_PARAMS;
 	if(params->T_Layers < 0 || params->T_Layers >= RENDERER_T_MAX_LAYERS)
 		return RENDERER_ERROR_INIT_ILLEGAL_T_LAYERS;
+	if(renderer->pGFX_Texture->Width >= renderer->pGFX_Base->Width)
+		return RENDERER_ERROR_INIT_ILLEGAL_BASE_TEX_RES;
+	if(params->StartX < 0 ||
+	   params->StartX >= renderer->pGFX_Base->Width - renderer->pGFX_Texture->Width)
+		return RENDERER_ERROR_INIT_ILLEGAL_PARAMS;
 
 	renderer->startx = params->StartX;
 	renderer->starty = -(params->StartY % renderer->pGFX_Texture->Height);

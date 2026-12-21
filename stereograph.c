@@ -305,7 +305,13 @@ int stereograph_gfx_process(struct STEREOGRAPH_PARAMS *pParams) {
 				stereograph_print_info();
 				break;
 			case RENDERER_ERROR_INIT_ILLEGAL_BASE_TEX_RES :
-				fprintf(stderr, "width of texture file greater than the base;\nthis state is not processable;\ntry the -w option to resize the texture.\n");
+				fprintf(stderr,
+					"incompatible or unsupported base/texture dimensions "
+					"(base %d x %d, texture %d x %d).\n"
+					"The texture must be narrower than the base; use -w to resize it. "
+					"With transparent layers, all image dimensions must match.\n",
+					pParams->GFX_Base->Width, pParams->GFX_Base->Height,
+					pParams->GFX_Texture->Width, pParams->GFX_Texture->Height);
 				break;
 			case RENDERER_ERROR_INIT_MEMORY_PROBLEM :
 				fprintf(stderr, "could not allocate memory.\n");
