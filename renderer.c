@@ -21,6 +21,8 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <limits.h>
 #include <string.h>
 #include <math.h>
 
@@ -48,10 +50,17 @@ int Renderer_Param_Init(struct RENDERER_PARAMS *params) {
 }
 
 int Renderer_GFX_Init(struct RENDERER_DATA *renderer, struct GFX_DATA *pGFX_Base, struct GFX_DATA *pGFX_Texture, struct GFX_DATA *pGFX_Stereo) {
+	int z;
 
         renderer->pGFX_Base = pGFX_Base;
         renderer->pGFX_Texture = pGFX_Texture;
         renderer->pGFX_Stereo = pGFX_Stereo;
+	renderer->nlayers = 0;
+	renderer->right_change_map = NULL;
+	renderer->left_change_map = NULL;
+	renderer->scanline = NULL;
+	for(z = 0; z < RENDERER_T_MAX_LAYERS; z++)
+		renderer->tscanline[z] = NULL;
 
         return 0;
 }
@@ -59,36 +68,39 @@ int Renderer_GFX_Init(struct RENDERER_DATA *renderer, struct GFX_DATA *pGFX_Base
 
 /* render a mere line */
 int Renderer_ProcessLine(int base_line, struct RENDERER_DATA *renderer) {
+	if(base_line < 0 || base_line >= renderer->pGFX_Base->Height)
+		return RENDERER_ERROR_INIT_ILLEGAL_PARAMS;
 	if(renderer->nlayers == 0)
 		return Renderer_RenderLine(
-					   renderer->pGFX_Base->Data + (renderer->pGFX_Base->Width * base_line),
-					   renderer->pGFX_Texture->Data + (renderer->pGFX_Texture->Width * ((base_line + renderer->starty) % renderer->pGFX_Texture->Height)),
-					   renderer->pGFX_Stereo->Data + (renderer->pGFX_Stereo->Width * base_line * renderer->nzoom),
+					   renderer->pGFX_Base->Data + ((size_t)renderer->pGFX_Base->Width * (size_t)base_line),
+					   renderer->pGFX_Texture->Data + ((size_t)renderer->pGFX_Texture->Width * (((size_t)base_line + (size_t)renderer->starty) % (size_t)renderer->pGFX_Texture->Height)),
+					   renderer->pGFX_Stereo->Data + ((size_t)renderer->pGFX_Stereo->Width * (size_t)base_line * (size_t)renderer->nzoom),
 					   base_line,
 					   renderer
 					   );
 	else {
-		int z, a, x, c_r = 0, c_g = 0, c_b = 0;
+		int z, a, c_r = 0, c_g = 0, c_b = 0;
+		size_t x;
 		a = 0;
 		for(z = 0; (z < renderer->nlayers) && !a; z++)
 			a = Renderer_RenderLine(
-						renderer->pGFX_Base[z].Data + renderer->pGFX_Base[z].Width * base_line,
-						renderer->pGFX_Texture[z].Data + renderer->pGFX_Texture[z].Width * ((base_line + renderer->starty) % renderer->pGFX_Texture[z].Height),
+						renderer->pGFX_Base[z].Data + ((size_t)renderer->pGFX_Base[z].Width * (size_t)base_line),
+						renderer->pGFX_Texture[z].Data + ((size_t)renderer->pGFX_Texture[z].Width * (((size_t)base_line + (size_t)renderer->starty) % (size_t)renderer->pGFX_Texture[z].Height)),
 						renderer->tscanline[z],
 						base_line,
 						renderer
 						);
 
-		for(x = 0; x < (renderer->pGFX_Stereo->Width * renderer->nzoom); x++) {
+		for(x = 0; x < (size_t)renderer->pGFX_Stereo->Width * (size_t)renderer->nzoom; x++) {
 			c_r = c_g = c_b = 0;
 			for(z = 0; z < renderer->nlayers; z++) {
 				c_r +=  renderer->tscanline[z][x]      & 255;
 				c_g += (renderer->tscanline[z][x] >> 8) & 255;
 				c_b += (renderer->tscanline[z][x] >> 16) & 255;
 			}
-			renderer->pGFX_Stereo->Data[renderer->pGFX_Stereo->Width*base_line*renderer->nzoom + x] +=  (c_r / renderer->nlayers) & 255;
-			renderer->pGFX_Stereo->Data[renderer->pGFX_Stereo->Width*base_line*renderer->nzoom + x] += ((c_g / renderer->nlayers) & 255) << 8;
-			renderer->pGFX_Stereo->Data[renderer->pGFX_Stereo->Width*base_line*renderer->nzoom + x] += ((c_b / renderer->nlayers) & 255) << 16;
+			renderer->pGFX_Stereo->Data[(size_t)renderer->pGFX_Stereo->Width * (size_t)base_line * (size_t)renderer->nzoom + (size_t)x] +=  (c_r / renderer->nlayers) & 255;
+			renderer->pGFX_Stereo->Data[(size_t)renderer->pGFX_Stereo->Width * (size_t)base_line * (size_t)renderer->nzoom + (size_t)x] += ((c_g / renderer->nlayers) & 255) << 8;
+			renderer->pGFX_Stereo->Data[(size_t)renderer->pGFX_Stereo->Width * (size_t)base_line * (size_t)renderer->nzoom + (size_t)x] += ((c_b / renderer->nlayers) & 255) << 16;
 		}
 		return a;
 	}
@@ -115,23 +127,49 @@ void Renderer_Close(struct RENDERER_DATA *renderer)
 /* initialize internal rendering engine data */
 int Renderer_Initialize(struct RENDERER_DATA *renderer, struct RENDERER_PARAMS *params)
 {
+	size_t stereo_width, stereo_height;
+
+	if(!renderer || !params || !renderer->pGFX_Base || !renderer->pGFX_Texture ||
+	   !renderer->pGFX_Stereo)
+		return RENDERER_ERROR_INIT_MEMORY_PROBLEM;
+	if(renderer->pGFX_Base->Width <= 0 || renderer->pGFX_Base->Height <= 0 ||
+	   renderer->pGFX_Texture->Width <= 0 || renderer->pGFX_Texture->Height <= 0 ||
+	   params->StartY < 0)
+		return RENDERER_ERROR_INIT_ILLEGAL_BASE_TEX_RES;
+	if(params->T_Layers < 0 || params->T_Layers >= RENDERER_T_MAX_LAYERS)
+		return RENDERER_ERROR_INIT_ILLEGAL_T_LAYERS;
+
 	renderer->startx = params->StartX;
-	renderer->starty = -params->StartY;
+	renderer->starty = -(params->StartY % renderer->pGFX_Texture->Height);
 	while(renderer->starty < 0)
 		renderer->starty += renderer->pGFX_Texture->Height;
 	renderer->distance = params->Distance;
 	renderer->front = params->Front;
 	renderer->max_change_tex_width = (int)((renderer->pGFX_Texture->Width - 1) * renderer->front);
-	renderer->right_change_map = (float*)malloc(sizeof(float) * (renderer->pGFX_Base->Width + 1));
-	renderer->left_change_map = (float*)malloc(sizeof(float) * (renderer->pGFX_Base->Width + 1));
 	renderer->naa = params->AA + 0;
 	if(renderer->naa == 0) renderer->naa = 1;
 	renderer->nzoom = params->Zoom + 0;
 	if(renderer->nzoom == 0) renderer->nzoom = 1;
+	if(renderer->naa < 1 || renderer->naa > 32 ||
+	   renderer->nzoom < 1 || renderer->nzoom > 32)
+		return RENDERER_ERROR_INIT_ILLEGAL_PARAMS;
+	if(renderer->pGFX_Base->Width > INT_MAX / renderer->nzoom ||
+	   renderer->pGFX_Base->Height > INT_MAX / renderer->nzoom)
+		return RENDERER_ERROR_INIT_ILLEGAL_BASE_TEX_RES;
+	stereo_width = (size_t)renderer->pGFX_Base->Width * (size_t)renderer->nzoom;
+	stereo_height = (size_t)renderer->pGFX_Base->Height * (size_t)renderer->nzoom;
+	if(stereo_width > SIZE_MAX / stereo_height / sizeof(int) ||
+	   (size_t)renderer->pGFX_Base->Width >
+		SIZE_MAX / (size_t)(renderer->naa * renderer->nzoom) / sizeof(int) ||
+	   stereo_width > SIZE_MAX / (size_t)renderer->nzoom / sizeof(int) ||
+	   (size_t)renderer->pGFX_Base->Width + 1 > SIZE_MAX / sizeof(float))
+		return RENDERER_ERROR_INIT_MEMORY_PROBLEM;
+	renderer->right_change_map = (float*)malloc(sizeof(float) * ((size_t)renderer->pGFX_Base->Width + 1));
+	renderer->left_change_map = (float*)malloc(sizeof(float) * ((size_t)renderer->pGFX_Base->Width + 1));
 	renderer->aar = params->AAr;
 	renderer->linear = params->Linear;
 	renderer->realdist = renderer->pGFX_Texture->Width * (params->Distance + 1);
-	renderer->internal_a = (1.0 / (renderer->pGFX_Texture->Width * renderer->pGFX_Texture->Width)) - (0.25 / (renderer->realdist * renderer->realdist));
+	renderer->internal_a = (1.0 / ((double)renderer->pGFX_Texture->Width * renderer->pGFX_Texture->Width)) - (0.25 / (renderer->realdist * renderer->realdist));
 	renderer->eyeshift = params->Eyeshift * 0.5;
 	renderer->nfactor = renderer->naa * renderer->nzoom;
 	/* definitions check */
@@ -148,12 +186,12 @@ int Renderer_Initialize(struct RENDERER_DATA *renderer, struct RENDERER_PARAMS *
 		        /* single trace preparations */
 		        renderer->nlayers = 0;
 			if(params->AA - 1)
-				renderer->scanline = (int*)malloc(sizeof(int) * (renderer->pGFX_Base->Width * renderer->nfactor));
+				renderer->scanline = (int*)malloc(sizeof(int) * (size_t)renderer->pGFX_Base->Width * (size_t)renderer->nfactor);
 			else
 				renderer->scanline = NULL;
 
-			renderer->pGFX_Stereo->Width = renderer->pGFX_Base->Width * renderer->nzoom;
-			renderer->pGFX_Stereo->Height = renderer->pGFX_Base->Height * renderer->nzoom;
+			renderer->pGFX_Stereo->Width = (int)stereo_width;
+			renderer->pGFX_Stereo->Height = (int)stereo_height;
 			renderer->pGFX_Stereo->Data = (int*)malloc(sizeof(int) * renderer->pGFX_Stereo->Width * renderer->pGFX_Stereo->Height);
 
 	        	if(renderer->right_change_map && renderer->left_change_map && renderer->pGFX_Stereo->Data && renderer->pGFX_Base->Data && renderer->pGFX_Texture->Data) {
@@ -173,12 +211,12 @@ int Renderer_Initialize(struct RENDERER_DATA *renderer, struct RENDERER_PARAMS *
 
 			        int z;
 				if(params->AA - 1)
-				        renderer->scanline = (int*)malloc(sizeof(int) * (renderer->pGFX_Base->Width * renderer->nfactor));
+				        renderer->scanline = (int*)malloc(sizeof(int) * (size_t)renderer->pGFX_Base->Width * (size_t)renderer->nfactor);
 				else
 				        renderer->scanline = NULL;
 
-				renderer->pGFX_Stereo->Width = renderer->pGFX_Base->Width * renderer->nzoom;
-				renderer->pGFX_Stereo->Height = renderer->pGFX_Base->Height * renderer->nzoom;
+				renderer->pGFX_Stereo->Width = (int)stereo_width;
+				renderer->pGFX_Stereo->Height = (int)stereo_height;
 				renderer->pGFX_Stereo->Data = (int*)malloc(sizeof(int) * renderer->pGFX_Stereo->Width * renderer->pGFX_Stereo->Height);
 
 				for(z = 0; z < renderer->nlayers; z++)
@@ -264,7 +302,10 @@ int Renderer_FillMapsLeftToRight(int *base_data, struct RENDERER_DATA *renderer)
 	/* fixed conditions here june 5th 2000 */
         for (scanx = 0; scanx < renderer->pGFX_Base->Width; scanx++)
         {
-		if((i_c = (int) (scanx + (c = Renderer_GetChange(scanx, base_data, renderer)) * (0.5 - renderer->eyeshift)) + (renderer->pGFX_Texture->Width * renderer->eyeshift * 2.0)) >= 0) {
+		c = Renderer_GetChange(scanx, base_data, renderer);
+		i_c = (int)((int)(scanx + c * (0.5 - renderer->eyeshift)) +
+		            renderer->pGFX_Texture->Width * renderer->eyeshift * 2.0);
+		if(i_c >= 0) {
 
 			if (i_c < renderer->pGFX_Base->Width) {
 		                renderer->right_change_map[i_c] = -c;
@@ -459,7 +500,8 @@ int Renderer_ZoomScan(int *stereo_data, int *texture_data, struct RENDERER_DATA 
 
 	/* fill the comple row down with the same values to construct square pixels */
 	for (a = 1; a < renderer->nfactor; a++)
-		memcpy(stereo_data + renderer->pGFX_Stereo->Width * a, stereo_data, renderer->pGFX_Stereo->Width * sizeof(int));
+		memcpy(stereo_data + (size_t)renderer->pGFX_Stereo->Width * (size_t)a,
+		       stereo_data, (size_t)renderer->pGFX_Stereo->Width * sizeof(int));
 
 	return 0;
 }
@@ -529,6 +571,7 @@ int Renderer_ZoomAAScan(int *stereo_data, int *texture_data, struct RENDERER_DAT
 
 	/* fill it down to produce square pixels */
 	for (a = 1; a < renderer->nzoom; a++)
-		memcpy(stereo_data + renderer->pGFX_Stereo->Width * a, stereo_data, renderer->pGFX_Stereo->Width * sizeof(int));
+		memcpy(stereo_data + (size_t)renderer->pGFX_Stereo->Width * (size_t)a,
+		       stereo_data, (size_t)renderer->pGFX_Stereo->Width * sizeof(int));
 	return 0;
 }

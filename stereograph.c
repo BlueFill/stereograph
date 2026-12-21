@@ -23,6 +23,7 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 
 #define STEREOGRAPH_VERSION "0.33b"
 
@@ -60,6 +61,21 @@ static int parse_int_arg(const char *text, int *value)
         return 1;
 }
 
+static int parse_double_arg(const char *text, float *value)
+{
+        char *end;
+        float parsed;
+
+        errno = 0;
+        parsed = strtof(text, &end);
+        if (errno == ERANGE || end == text || *end != '\0' || !isfinite(parsed)) {
+                fprintf(stderr, "invalid numeric argument '%s'\n", text);
+                return 0;
+        }
+        *value = parsed;
+        return 1;
+}
+
 
 /* control for the default binary */
 int main (int argc, char **argv) {
@@ -74,15 +90,22 @@ int main (int argc, char **argv) {
 int stereograph_main(int argc, char **argv) {
 
         struct STEREOGRAPH_PARAMS stereograph_params;
+        int include_dir_len;
 
 	stereograph_verbose = 0;
 	stereograph_error = 0;
-        snprintf(default_include_dir, sizeof(default_include_dir), "%s/include", PACKAGE_DATA_DIR);
+        include_dir_len = snprintf(default_include_dir, sizeof(default_include_dir),
+                                   "%s/include", PACKAGE_DATA_DIR);
+        if (include_dir_len < 0 || (size_t)include_dir_len >= sizeof(default_include_dir)) {
+                fprintf(stderr, "default include directory path is too long\n");
+                return STEREOGRAPH_ERROR;
+        }
         stereograph_include_dir = default_include_dir;
 		
 	stereograph_param_init(&stereograph_params);
 
-	if( (stereograph_error = stereograph_parse_args(&stereograph_params, argc, argv)) ) {
+	stereograph_error = stereograph_parse_args(&stereograph_params, argc, argv);
+	if(stereograph_error) {
 	        if(stereograph_error == STEREOGRAPH_QUIT)
 		        return 0;
 		else
@@ -107,7 +130,8 @@ int stereograph_run(struct STEREOGRAPH_PARAMS *pParams) {
 
 	if(stereograph_verbose) printf("Stereograph for linux Version %s\n", STEREOGRAPH_VERSION);
 
-	if(!(last_error = stereograph_gfx_prepare(pParams)))
+	last_error = stereograph_gfx_prepare(pParams);
+	if(!last_error)
 	        /* if all gfx data is ready, we process it */
 	        last_error = stereograph_gfx_process(pParams);
 
@@ -150,7 +174,8 @@ int stereograph_gfx_prepare(struct STEREOGRAPH_PARAMS *pParams) {
 				}
 				/* invert the base if necessary */
 				if(!last_error && pParams->Base_Invert) {
-				        if( (last_error = GFX_Invert(pParams->GFX_Base)) ) {
+				        last_error = GFX_Invert(pParams->GFX_Base);
+				        if(last_error) {
 					        if(stereograph_verbose) printf("FAILED\n");
 						fprintf(stderr, "error inverting base;\n");
 					}
@@ -241,7 +266,9 @@ int stereograph_gfx_process(struct STEREOGRAPH_PARAMS *pParams) {
 
 	/* setting up renderer; */
         if(stereograph_verbose) printf("initializing renderer...");
-	if(!(last_error = Renderer_Initialize( &(pParams->Renderer_Data), &(pParams->Renderer_Params)  ) )) {
+	last_error = Renderer_Initialize(&(pParams->Renderer_Data),
+	                                 &(pParams->Renderer_Params));
+	if(!last_error) {
 		int y, s;
 
 		if(stereograph_verbose) printf("success;\n");
@@ -452,25 +479,28 @@ int stereograph_parse_args (struct STEREOGRAPH_PARAMS *pParams, int argc, char *
 					}
 					break;
 				case 'd' :
-					if (z < (argc - 1))
-					        pParams->Renderer_Params.Distance = (float) atof(argv[++z]);
-					else {
+					if (z < (argc - 1)) {
+						if (!parse_double_arg(argv[++z], &pParams->Renderer_Params.Distance))
+							return STEREOGRAPH_ERROR;
+					} else {
 					        fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);
 						return STEREOGRAPH_ERROR;
 					}
 					break;
 				case 'p' :
-					if (z < (argc - 1))
-					        pParams->Renderer_Params.Front = (float) atof(argv[++z]);
-					else {
+					if (z < (argc - 1)) {
+						if (!parse_double_arg(argv[++z], &pParams->Renderer_Params.Front))
+							return STEREOGRAPH_ERROR;
+					} else {
 					        fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);
 						return STEREOGRAPH_ERROR;
 					}
 					break;
 				case 'e' :
-					if (z < (argc - 1))
-					        pParams->Renderer_Params.Eyeshift = (float) atof(argv[++z]);
-					else {
+					if (z < (argc - 1)) {
+						if (!parse_double_arg(argv[++z], &pParams->Renderer_Params.Eyeshift))
+							return STEREOGRAPH_ERROR;
+					} else {
 					        fprintf(stderr, "invalid argument '%c';\n", argv[z][s]);
 						return STEREOGRAPH_ERROR;
 					}

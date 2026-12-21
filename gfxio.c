@@ -59,6 +59,42 @@ extern char **environ;
 #define DIRECT 0
 #define AUXIL  1
 
+typedef double point[3];
+typedef void (*BFunction)(void);
+typedef double (*ZFunction)(double x, double y);
+typedef void (*PFunction)(point p, double x, double y);
+
+static int skip_space_n_comments(FILE *ifile);
+static int get_dec(FILE *ifile);
+double max(double x, double y);
+double min(double x, double y);
+void init_graphic_window(int w, int h, int mode);
+void translation(double a, double b, double c);
+void scale(double a);
+void rotation_angles(double theta, double phi, double psi);
+void rotate(point p, point q);
+void mesh(point *p, int h, int i, int j);
+void put_pixel(int x, int y, int r, int g, int b);
+void build(BFunction bfunct);
+void light(ZFunction zfunct);
+void graph(PFunction pfunct, double xi, double xs, int nx,
+           double yi, double ys, int ny);
+void set_range(char c, double u1, double u2);
+void set_grey_levels(void);
+void set_color_levels(void);
+int fdata_to_GFX(float *datafield[5], struct GFX_DATA *gfx);
+float c_sin(int a, float b);
+void Sinline_Fill_H(float *dataline, int x1, int x2, int image_width);
+void Sinline_Fill_H_flat(float *dataline, int x1, int x2, int image_width);
+void Sinline_Fill_datafield_H(float *datafield, int image_width, int image_height);
+void Sinline_Fill_V(float *dataline, int y1, int y2, int image_height, int image_width);
+void Sinline_Fill_V_flat(float *dataline, int y1, int y2, int image_height, int image_width);
+void Sinline_Fill_datafield_V(float *datafield, int image_width, int image_height);
+void Sinline_merge_datafields_add(float *datafield, float *datafield1,
+                                  float *datafield2, int count);
+void Sinline_merge_datafields_mul(float *datafield, float *datafield1,
+                                  float *datafield2, int count);
+
 /* add a pair of triangles to a stereogram */
 int GFX_AddTriangles(int x, int size, int width, struct GFX_DATA *gfx) {
 	int z, y;
@@ -74,7 +110,10 @@ int GFX_AddTriangles(int x, int size, int width, struct GFX_DATA *gfx) {
 /* generates a random texture */
 int GFX_Generate_RandomTexture(struct GFX_DATA *gfx, int width, int height, int type) {
 	int a = 0, z;
-	gfx->Data = (int*) malloc(width * height * sizeof(int));
+	if(!gfx || width <= 0 || height <= 0 ||
+	   (size_t)width > SIZE_MAX / (size_t)height / sizeof(*gfx->Data))
+		return GFX_ERROR_MEMORY_PROBLEM;
+	gfx->Data = (int*)malloc((size_t)width * (size_t)height * sizeof(*gfx->Data));
 	if(gfx->Data) {
 		srand((unsigned int)time(NULL));
 		gfx->Width = width;
@@ -119,17 +158,24 @@ int GFX_Resize(struct GFX_DATA *gfx, int width) {
 	int *temp_gfx;
 
 	/* only resize the gfx if necessary */
+	if(!gfx)
+		return GFX_ERROR_MEMORY_PROBLEM;
 	if((width > 0) && (gfx->Width >= width)) {
 
 	        if(stereograph_verbose) printf("resizing texture...");
-		temp_gfx = (int*) malloc(gfx->Height * width * sizeof(int));
+		if(gfx->Height <= 0 || !gfx->Data ||
+		   (size_t)gfx->Height > SIZE_MAX / (size_t)width / sizeof(*gfx->Data))
+			return GFX_ERROR_MEMORY_PROBLEM;
+		temp_gfx = (int*)malloc((size_t)gfx->Height * (size_t)width * sizeof(*gfx->Data));
 		if(!temp_gfx) {
 		        if(stereograph_verbose) printf("FAILED;\n");
 			fprintf(stderr, "error allocating memory for texture!\n");
 			return GFX_ERROR_MEMORY_PROBLEM;
 		} else
 		        for(y = 0; (y < gfx->Height); y++)
-			        memcpy(temp_gfx + y * width, gfx->Data + gfx->Width * y, width * sizeof(int));
+			        memcpy(temp_gfx + (size_t)y * (size_t)width,
+			               gfx->Data + (size_t)gfx->Width * (size_t)y,
+			               (size_t)width * sizeof(*gfx->Data));
 		free(gfx->Data);
 		gfx->Data = temp_gfx;
 		gfx->Width = width;
@@ -247,6 +293,7 @@ int GFX_Read_File (char *file_name, struct GFX_DATA *gfx)
 int GFX_Write_File (char *file_name, int output_format, struct GFX_DATA *gfx)
 {
 	int a;
+	int close_output = 0;
 	FILE *ofile = NULL;
 
 	if(stereograph_verbose)
@@ -255,8 +302,10 @@ int GFX_Write_File (char *file_name, int output_format, struct GFX_DATA *gfx)
 
 	if(!file_name)
 		ofile = stdout;
-	else
+	else {
 		ofile = fopen(file_name, "wb");
+		close_output = 1;
+	}
 
 	if(ofile == NULL) {
 		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "writing gfx data...FAILED;\n");
@@ -302,8 +351,8 @@ int GFX_Write_File (char *file_name, int output_format, struct GFX_DATA *gfx)
 			}       	
 	}
 
-	if(ofile != stdout)
-		fclose(ofile);
+	if(close_output && fclose(ofile) != 0 && a == 0)
+		a = GFX_ERROR_WRITE_ERROR;
 	ofile = NULL;
 
 	return a;
@@ -332,9 +381,9 @@ int GFX_Identify_File(FILE *ifile, unsigned char *check_header) {
 		        if(!png_sig_cmp(check_header, 0, 8))
 				return GFX_IO_PNG;
 			else
-		        if(check_header[0] == 0xff && check_header[1] == 0xd8 &&
-			   (!strncasecmp(check_header+6, "jf", 2) ||
-                            !strncasecmp(check_header+6, "ex", 2)))
+			        if(check_header[0] == 0xff && check_header[1] == 0xd8 &&
+				   (!strncasecmp((const char *)check_header + 6, "jf", 2) ||
+                            !strncasecmp((const char *)check_header + 6, "ex", 2)))
 				return GFX_IO_JPG;
                         else
 				return GFX_IO_TARGA;
@@ -346,8 +395,12 @@ int GFX_Identify_File(FILE *ifile, unsigned char *check_header) {
 	return GFX_ERROR_UNSUPP_FORMAT;
 }
 
-int skip_space_n_comments(FILE *ifile) {
+static int skip_space_n_comments(FILE *ifile) {
 	int a;
+
+	if(!ifile || ferror(ifile) || feof(ifile))
+		return -1;
+
 	while((a = fgetc(ifile)) != EOF) {
 		if(isspace((unsigned char)a))
 			continue;
@@ -363,7 +416,7 @@ int skip_space_n_comments(FILE *ifile) {
 	return -1;
 }
 
-int get_dec(FILE *ifile) {
+static int get_dec(FILE *ifile) {
 	int a, value = 0, has_digits = 0;
 
 	while((a = fgetc(ifile)) != EOF && isdigit((unsigned char)a)) {
@@ -377,11 +430,6 @@ int get_dec(FILE *ifile) {
 		return -1;
 	return has_digits ? value : -1;
 }
-
-typedef double point[3];
-typedef void (*BFunction)();
-typedef double (*ZFunction)(double x, double y);
-typedef void  (*PFunction)(point p, double x, double y);
 
 double CONV_RAD=M_PI/180;
 
@@ -653,7 +701,7 @@ void set_range(char c, double u1, double u2)
      }   
 }
 
-void set_grey_levels()
+void set_grey_levels(void)
 {
     int x, y, k, p;
 
@@ -671,14 +719,17 @@ void set_grey_levels()
     }
 }
 
-void set_color_levels()
+void set_color_levels(void)
 {
+	size_t pixels;
+
     if (!auxil) return;
     if (!global_gfx || !global_gfx->Data || !pixel_color) {
         fprintf(stderr, "graphics window is not initialized\n");
         return;
     }
-    memcpy(global_gfx->Data, pixel_color, width*height*sizeof(int));
+    pixels = (size_t)width * (size_t)height;
+    memcpy(global_gfx->Data, pixel_color, pixels * sizeof(*global_gfx->Data));
 }
 
 
@@ -710,7 +761,8 @@ static int run_program(char *const arguments[])
 int GFX_Read_C (FILE *ifile, char *file_name, unsigned char *check_header, struct GFX_DATA *gfx)
 {
     void *dl_handle = NULL;
-    void *(* iproc)();
+    void (*iproc)(void);
+    void *process_symbol;
     char temp_dir[] = "/tmp/stereograph-XXXXXX";
     char module_path[PATH_MAX];
     char include_arg[PATH_MAX];
@@ -721,6 +773,8 @@ int GFX_Read_C (FILE *ifile, char *file_name, unsigned char *check_header, struc
     };
     int module_path_len, include_arg_len;
 
+    (void)ifile;
+    (void)check_header;
     global_gfx = gfx;
 
     if (!mkdtemp(temp_dir)) {
@@ -750,10 +804,10 @@ int GFX_Read_C (FILE *ifile, char *file_name, unsigned char *check_header, struc
     }
    
     (void)dlerror();
-    iproc = dlsym(dl_handle, "process");
+    process_symbol = dlsym(dl_handle, "process");
     {
         const char *error = dlerror();
-        if (error || !iproc) {
+        if (error || !process_symbol) {
             if (error)
                 fprintf(stderr, "Error: %s\n", error);
             fprintf(stderr, "Couldn't load process() in dynamic procedure !!\n");
@@ -763,6 +817,14 @@ int GFX_Read_C (FILE *ifile, char *file_name, unsigned char *check_header, struc
             return -1;
         }
     }
+    if (sizeof(iproc) != sizeof(process_symbol)) {
+        fprintf(stderr, "unsupported function pointer representation\n");
+        dlclose(dl_handle);
+        unlink(module_path);
+        rmdir(temp_dir);
+        return -1;
+    }
+    memcpy(&iproc, &process_symbol, sizeof(iproc));
    
     iproc();
     dlclose(dl_handle);
@@ -807,10 +869,11 @@ int GFX_Read_JPG (FILE *ifile, unsigned char *check_header, struct GFX_DATA *gfx
 {
     int x, y, z;
     struct jpeg_decompress_struct cinfo;
-    int row_stride, ncolors;
+    size_t row_stride, pixels;
     JSAMPROW scanline[1];
-    char *buffer;
+    unsigned char *buffer;
 
+    (void)check_header;
     cinfo.err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = error_exit;
 
@@ -828,25 +891,44 @@ int GFX_Read_JPG (FILE *ifile, unsigned char *check_header, struct GFX_DATA *gfx
     jpeg_read_header(&cinfo, TRUE);
     jpeg_start_decompress(&cinfo);
 
-    gfx->Width = cinfo.output_width;
-    gfx->Height = cinfo.output_height;
+    if (!cinfo.output_width || !cinfo.output_height ||
+        cinfo.output_width > INT_MAX || cinfo.output_height > INT_MAX ||
+        (size_t)cinfo.output_width >
+            SIZE_MAX / (size_t)cinfo.output_height / sizeof(*gfx->Data)) {
+        jpeg_destroy_decompress(&cinfo);
+        return GFX_ERROR_LIBJPG;
+    }
+
+    gfx->Width = (int)cinfo.output_width;
+    gfx->Height = (int)cinfo.output_height;
+    pixels = (size_t)gfx->Width * (size_t)gfx->Height;
 
     if (cinfo.jpeg_color_space == JCS_GRAYSCALE) {
-	ncolors = cinfo.desired_number_of_colors;
 	row_stride = gfx->Width;
     } else {
-	row_stride = gfx->Width * 3;
+#if SIZE_MAX <= UINT32_MAX
+	if (gfx->Width > INT_MAX / 3) {
+	    jpeg_destroy_decompress(&cinfo);
+	    return GFX_ERROR_LIBJPG;
+	}
+#endif
+	row_stride = (size_t)gfx->Width * 3;
     }
 
     buffer = malloc(row_stride);
     scanline[0] = (JSAMPROW) buffer;
-    gfx->Data = (int*)malloc(gfx->Width*gfx->Height*sizeof(int));
-    if (!buffer || !gfx->Data)
+    gfx->Data = (int*)malloc(pixels * sizeof(*gfx->Data));
+    if (!buffer || !gfx->Data) {
+        free(buffer);
+        free(gfx->Data);
+        gfx->Data = NULL;
+        jpeg_destroy_decompress(&cinfo);
         return GFX_ERROR_MEMORY_PROBLEM;
+    }
 
     cinfo.quantize_colors = FALSE;
     z = 0;
-    while (cinfo.output_scanline < gfx->Height) {
+    while (cinfo.output_scanline < (JDIMENSION)gfx->Height) {
 	(void) jpeg_read_scanlines(&cinfo, scanline, (JDIMENSION) 1);
         y = 0;
         /* fprintf(stderr, "JPEG : %d\n", cinfo.output_scanline); */
@@ -899,23 +981,31 @@ int GFX_Read_PPM (FILE *ifile, unsigned char *check_header, struct GFX_DATA *gfx
 		return GFX_ERROR_MEMORY_PROBLEM;
 	}
 
-	if(skip_space_n_comments(ifile) < 0 ||
-	   (max_value = get_dec(ifile)) <= 0 || max_value > 255)
+	if(skip_space_n_comments(ifile) < 0)
+		goto invalid_ppm;
+	max_value = get_dec(ifile);
+	if(max_value <= 0 || max_value > 255)
 		goto invalid_ppm;
 	c_max = 255 / max_value;
 
 	if(check_header[1] == '3') {
 		for(z = 0; z < pixels; z++) {
-			if(skip_space_n_comments(ifile) < 0 ||
-			   (a = get_dec(ifile)) < 0 || a > max_value)
+			if(skip_space_n_comments(ifile) < 0)
+				goto invalid_ppm;
+			a = get_dec(ifile);
+			if(a < 0 || a > max_value)
 				goto invalid_ppm;
 			gfx->Data[z] = a * c_max;
-			if(skip_space_n_comments(ifile) < 0 ||
-			   (a = get_dec(ifile)) < 0 || a > max_value)
+			if(skip_space_n_comments(ifile) < 0)
+				goto invalid_ppm;
+			a = get_dec(ifile);
+			if(a < 0 || a > max_value)
 				goto invalid_ppm;
 			gfx->Data[z] += (a * c_max) << 8;
-			if(skip_space_n_comments(ifile) < 0 ||
-			   (a = get_dec(ifile)) < 0 || a > max_value)
+			if(skip_space_n_comments(ifile) < 0)
+				goto invalid_ppm;
+			a = get_dec(ifile);
+			if(a < 0 || a > max_value)
 				goto invalid_ppm;
 			gfx->Data[z] += (a * c_max) << 16;
 		}
@@ -967,63 +1057,59 @@ int GFX_Read_PNG (FILE *ifile, unsigned char *check_header, struct GFX_DATA *gfx
 	png_infop info_ptr;
 	png_infop end_info;
 	int bit_depth, color_type, interlace_type, interlace_passes;
+	png_uint_32 image_width, image_height;
+	size_t z, pixels, row_count;
 
-	//unsigned char header_check[8];
-	int z;
+	(void)check_header;
+	gfx->Data = NULL;
 #if __BYTE_ORDER == __BIG_ENDIAN
         int p;
         unsigned char r, g, b;
 #endif
-        /*
-	int p;
-        unsigned char r, g, b;
-	 */
 
 	/* checking png header */
-	//fread(header_check, sizeof(char), 8, ifile);
-        //} else {
-
-		/* initializing */
-		png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, user_error_ptr, NULL, NULL);
-		if (!png_ptr) {
-        		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED\n");
-	        	fprintf(stderr, "cannot create png read struct!\n");
-			return GFX_ERROR_LIBPNG;
-		}
-		info_ptr = png_create_info_struct(png_ptr);
-		if (!info_ptr) {
-			png_destroy_read_struct(&png_ptr, (png_infopp)NULL, (png_infopp)NULL);
-        		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED\n");
-	        	fprintf(stderr, "cannot create png info struct!\n");
-			return GFX_ERROR_LIBPNG;
-		}
-		end_info = png_create_info_struct(png_ptr);
-		if (!end_info) {
-			png_destroy_read_struct(&png_ptr, &info_ptr, (png_infopp)NULL);
-        		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED\n");
-	        	fprintf(stderr, "cannot create png (end) info struct!\n");
-			return GFX_ERROR_LIBPNG;
-		}
+	png_ptr = png_create_read_struct(PNG_LIBPNG_VER_STRING, user_error_ptr, NULL, NULL);
+	if (!png_ptr) {
+		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED\n");
+		fprintf(stderr, "cannot create png read struct!\n");
+		return GFX_ERROR_LIBPNG;
+	}
+	info_ptr = png_create_info_struct(png_ptr);
+	if (!info_ptr) {
+		png_destroy_read_struct(&png_ptr, (png_infopp)NULL, (png_infopp)NULL);
+		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED\n");
+		fprintf(stderr, "cannot create png info struct!\n");
+		return GFX_ERROR_LIBPNG;
+	}
+	end_info = png_create_info_struct(png_ptr);
+	if (!end_info) {
+		png_destroy_read_struct(&png_ptr, &info_ptr, (png_infopp)NULL);
+		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED\n");
+		fprintf(stderr, "cannot create png (end) info struct!\n");
+		return GFX_ERROR_LIBPNG;
+	}
 		
-		/* libpng error handling */
-		if (setjmp(png_jmpbuf(png_ptr))) {
-			png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
-        		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED\n");
-	        	fprintf(stderr, "libpng reported an error!\n");
-			return GFX_ERROR_LIBPNG;
-		}
+	/* libpng error handling */
+	if (setjmp(png_jmpbuf(png_ptr))) {
+		free(gfx->Data);
+		gfx->Data = NULL;
+		png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
+		if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED\n");
+		fprintf(stderr, "libpng reported an error!\n");
+		return GFX_ERROR_LIBPNG;
+	}
 		
 
-		/* setting up file pointer */
-		png_init_io(png_ptr, ifile);
-		/* the offset created by the png check */
-		png_set_sig_bytes(png_ptr, 8);
+	/* setting up file pointer */
+	png_init_io(png_ptr, ifile);
+	/* the offset created by the png check */
+	png_set_sig_bytes(png_ptr, 8);
 		
 		/* setting up alpha channel for non-transparency */
 		/* png_set_invert_alpha(png_ptr); */
 		
 		/* okay, let's get the full header now */
-		png_read_info(png_ptr, info_ptr);
+	png_read_info(png_ptr, info_ptr);
 
 		png_get_IHDR(png_ptr, info_ptr, NULL, NULL, &bit_depth, &color_type, &interlace_type, NULL, NULL);
 
@@ -1061,10 +1147,22 @@ int GFX_Read_PNG (FILE *ifile, unsigned char *check_header, struct GFX_DATA *gfx
 		/* okay, final info set up */
 		png_read_update_info(png_ptr, info_ptr);
 
-		gfx->Width = png_get_image_width(png_ptr, info_ptr);
-		gfx->Height = png_get_image_height(png_ptr, info_ptr);
+		image_width = png_get_image_width(png_ptr, info_ptr);
+		image_height = png_get_image_height(png_ptr, info_ptr);
+		if(image_width == 0 || image_height == 0 ||
+		   image_width > INT_MAX || image_height > INT_MAX ||
+		   (size_t)image_width > SIZE_MAX / (size_t)image_height / sizeof(*gfx->Data) ||
+		   interlace_passes <= 0 ||
+		   (size_t)image_height > SIZE_MAX / (size_t)interlace_passes) {
+			png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
+			return GFX_ERROR_READ_ERROR;
+		}
+		gfx->Width = (int)image_width;
+		gfx->Height = (int)image_height;
+		pixels = (size_t)gfx->Width * (size_t)gfx->Height;
+		row_count = (size_t)gfx->Height * (size_t)interlace_passes;
 
-		gfx->Data = (int*)malloc( gfx->Width * gfx->Height * sizeof(int) );
+		gfx->Data = (int*)malloc(pixels * sizeof(*gfx->Data));
 		if(!gfx->Data) {
 			png_destroy_read_struct(&png_ptr, &info_ptr, &end_info);
 			if(stereograph_verbose) printf("FAILED;\n"); else fprintf(stderr, "reading gfx data...FAILED;\n");
@@ -1073,10 +1171,11 @@ int GFX_Read_PNG (FILE *ifile, unsigned char *check_header, struct GFX_DATA *gfx
 		}
 
 		/* alternatively read it row by row, interlacing as expected */
-		for(z = 0; z < (gfx->Height * interlace_passes); z++)
-			png_read_row(png_ptr, (void *) (gfx->Data + ((z % gfx->Height) * gfx->Width)), NULL);
+		for(z = 0; z < row_count; z++)
+			png_read_row(png_ptr, (void *)(gfx->Data +
+				((z % (size_t)gfx->Height) * (size_t)gfx->Width)), NULL);
 #if __BYTE_ORDER == __BIG_ENDIAN
-		for(z = 0; z < (gfx->Width * gfx->Height); z++) {
+		for(z = 0; z < pixels; z++) {
 		        p = gfx->Data[z];
 		        r = (p>>24)&255;
 		        g = (p>>16)&255;
@@ -1094,10 +1193,15 @@ int GFX_Read_PNG (FILE *ifile, unsigned char *check_header, struct GFX_DATA *gfx
 int GFX_Write_JPG (FILE *ofile, struct GFX_DATA *gfx)
 {
     struct jpeg_compress_struct cinfo;
-    int i, z, p, row_stride;
+    int i, z, p;
+    size_t row_bytes;
     JSAMPROW scanline[1];
     unsigned char *d, *buffer = NULL;
 
+    if(gfx->Width <= 0 || gfx->Height <= 0 ||
+       (size_t)gfx->Width > SIZE_MAX / 3)
+        return GFX_ERROR_MEMORY_PROBLEM;
+    row_bytes = (size_t)gfx->Width * 3;
     cinfo.err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = error_exit;
 
@@ -1117,13 +1221,12 @@ int GFX_Write_JPG (FILE *ofile, struct GFX_DATA *gfx)
 
     cinfo.in_color_space = JCS_RGB;
     cinfo.input_components = 3;
-    buffer = malloc(gfx->Width * 3);
+    buffer = malloc(row_bytes);
     if (!buffer)
         return GFX_ERROR_MEMORY_PROBLEM;
    
     jpeg_set_defaults(&cinfo);
     jpeg_start_compress(&cinfo, TRUE);
-    row_stride = gfx->Width * cinfo.input_components;
     scanline[0] = buffer;
     z = 0;
 
@@ -1212,7 +1315,7 @@ int GFX_Write_PNG (FILE *ofile, struct GFX_DATA *gfx)
 	for(h = 0; h < gfx->Height; h++) {
 	  u = -1;
           for (z = 0; z < gfx->Width; z++) {
-            p = gfx->Data[h * gfx->Width + z];
+            p = gfx->Data[(size_t)h * (size_t)gfx->Width + (size_t)z];
             ptr[++u] = p&255;
             ptr[++u] = (p>>8)&255;     
             ptr[++u] = (p>>16)&255;
@@ -1223,7 +1326,7 @@ int GFX_Write_PNG (FILE *ofile, struct GFX_DATA *gfx)
         free(ptr);
 #else
 	for(z = 0; z < gfx->Height; z++)
-                png_write_row(png_ptr, (void *) (gfx->Data + z * gfx->Width));
+                png_write_row(png_ptr, (void *)(gfx->Data + (size_t)z * (size_t)gfx->Width));
 #endif   
 
 	png_write_end(png_ptr, NULL);
@@ -1371,7 +1474,7 @@ int GFX_Read_TARGA_RGB(FILE *ifile, int bits, int *palette,
 {
 	int first, second, red, green, blue;
 
-	if(!c)
+	if(!ifile || !c)
 		return -1;
 	if(bits == 8) {
 		first = getc(ifile);
@@ -1388,8 +1491,10 @@ int GFX_Read_TARGA_RGB(FILE *ifile, int bits, int *palette,
 	}
 	if(bits == 16) {
 		first = getc(ifile);
+		if(first == EOF)
+			return -1;
 		second = getc(ifile);
-		if(first == EOF || second == EOF)
+		if(second == EOF)
 			return -1;
 		red = (int)((255.0 / 31.0) * (float)((first & 124) / 4));
 		green = (int)((255.0 / 31.0) * (float)(((first & 3) << 3) | ((second & 224) / 32)));
@@ -1403,9 +1508,13 @@ int GFX_Read_TARGA_RGB(FILE *ifile, int bits, int *palette,
 	}
 	if(bits == 24 || bits == 32) {
 		red = getc(ifile);
+		if(red == EOF)
+			return -1;
 		green = getc(ifile);
+		if(green == EOF)
+			return -1;
 		blue = getc(ifile);
-		if(red == EOF || green == EOF || blue == EOF)
+		if(blue == EOF)
 			return -1;
 #if __BYTE_ORDER == __BIG_ENDIAN	   
 		*c = (red << 16) + (green << 8) + blue;
@@ -1501,11 +1610,15 @@ int GFX_Write_TARGA (FILE *ofile, struct GFX_DATA *gfx)
 
 
 int fdata_to_GFX(float *datafield[5], struct GFX_DATA *gfx) {
-	int z;
+	size_t z, pixels;
 	float a, b;
+	if(!gfx || gfx->Width <= 0 || gfx->Height <= 0 ||
+	   (size_t)gfx->Width > SIZE_MAX / (size_t)gfx->Height)
+		return GFX_ERROR_MEMORY_PROBLEM;
+	pixels = (size_t)gfx->Width * (size_t)gfx->Height;
 	a = frand1();
 	b = sqrt(a * frand1());
-	for(z = 0; z < (gfx->Width*gfx->Height); z++) {
+	for(z = 0; z < pixels; z++) {
 		if(datafield[3][z] > a) {
 			gfx->Data[z] = (int)(datafield[2][z] * (rand()&255));
 			gfx->Data[z] += (int)(datafield[0][z] * (rand()&255)) << 8;
@@ -1529,127 +1642,145 @@ int fdata_to_GFX(float *datafield[5], struct GFX_DATA *gfx) {
 
 float c_sin(int a, float b) {
 	static float *sincache = NULL;
-	static float cb = 0.0, maxb = 0.0;
+	static float cached_b = 0.0f;
+	static size_t cache_capacity = 0;
 	static int cache_warning_shown = 0;
+	size_t required;
 
-	if((int)b <= 0) {
+	if(!isfinite(b) || b <= 0.0f) {
 		free(sincache);
 		sincache = NULL;
-		cb = 0.0;
-		maxb = 0.0;
-	} else {
-		if(cb != b) {
-			if (maxb < b) {
-				float *new_sincache = (float*)realloc(sincache, (int)b * sizeof(float));
-				if (!new_sincache) {
-					if (!cache_warning_shown) {
-						fprintf(stderr, "cannot allocate sine cache; computing values directly\n");
-						cache_warning_shown = 1;
-					}
-					return sin(PI * (1.5 + ((float)a / b)));
-				}
-				sincache = new_sincache;
-				maxb = b;
-			}
-			cache_warning_shown = 0;
-			for(cb = 0.0; cb < b; cb += 1.0)
-				sincache[(int)cb] = sin(PI * (1.5 + (cb / b)));
-			cb = b;
-		}
-		return sincache[a];
+		cached_b = 0.0f;
+		cache_capacity = 0;
+		return 0.0f;
 	}
 
-	return 0.0;
+	if(a < 0 || (float)a >= b)
+		return sin(PI * (1.5 + ((float)a / b)));
+	if((long double)b > (long double)SIZE_MAX / sizeof(*sincache))
+		return sin(PI * (1.5 + ((float)a / b)));
+
+	required = (size_t)ceilf(b);
+	if(required > cache_capacity) {
+		float *new_sincache = (float *)realloc(sincache, required * sizeof(*sincache));
+		if(!new_sincache) {
+			if(!cache_warning_shown) {
+				fprintf(stderr, "cannot allocate sine cache; computing values directly\n");
+				cache_warning_shown = 1;
+			}
+			return sin(PI * (1.5 + ((float)a / b)));
+		}
+		sincache = new_sincache;
+		cache_capacity = required;
+	}
+
+	if(cached_b != b) {
+		size_t i;
+		for(i = 0; i < required; i++)
+			sincache[i] = sin(PI * (1.5 + ((float)i / b)));
+		cached_b = b;
+		cache_warning_shown = 0;
+	}
+
+	if(!sincache)
+		return sin(PI * (1.5 + ((float)a / b)));
+
+	return sincache[a];
 }
 
 
-void Sinline_Fill_H(float *dataline, int x1, int x2, int width) {
+void Sinline_Fill_H(float *dataline, int x1, int x2, int image_width) {
 	static int z;
 	static float a;
 
-	a = 0.5 * (dataline[x1] - dataline[x2 % width]);
+	a = 0.5 * (dataline[x1] - dataline[x2 % image_width]);
 	for(z = x1 + 1; z < x2; z++)
-		//dataline[z % width] = dataline[x1] - (a * (sin(PI * (1.5 + ((float)(z - x1) / (float)(x2 - x1)))) + 1.0));
-		dataline[z % width] = dataline[x1] - (a * (c_sin(z - x1, (float)(x2 - x1)) + 1.0));
+		//dataline[z % image_width] = dataline[x1] - (a * (sin(PI * (1.5 + ((float)(z - x1) / (float)(x2 - x1)))) + 1.0));
+		dataline[z % image_width] = dataline[x1] - (a * (c_sin(z - x1, (float)(x2 - x1)) + 1.0));
 }
 
 
-void Sinline_Fill_H_flat(float *dataline, int x1, int x2, int width) {
+void Sinline_Fill_H_flat(float *dataline, int x1, int x2, int image_width) {
 	static int z;
 	static float a;
 
-	a = 0.5 * (dataline[x1] - dataline[x2 % width]);
+	a = 0.5 * (dataline[x1] - dataline[x2 % image_width]);
 	for(z = x1 + 1; z < x2; z++)
-		dataline[z % width] = dataline[x1] - a;
+		dataline[z % image_width] = dataline[x1] - a;
 }
 
 
-void Sinline_Fill_datafield_H(float* datafield, int width, int height) {
+void Sinline_Fill_datafield_H(float* datafield, int image_width, int image_height) {
 	int tx, x, y;
 	int lines, line_offset;
 	float phase;
 	float period;
 	//float a;
 
-	lines = 1 + (5*width/height) + rand() % 4;
-	line_offset = (int)((float)width * frand1()) / lines;
+	lines = 1 + (5*image_width/image_height) + rand() % 4;
+	line_offset = (int)((float)image_width * frand1()) / lines;
 	for(tx = 0; tx < lines; tx++) {
-		//period = PI / (float)height / (((a = frand1()) == 0) ? 1.0 : a);    // to avoid division by zero
-		period = (PI / (float)height) / (frand1()*0.5 + 0.1);
+		//period = PI / (float)image_height / (((a = frand1()) == 0) ? 1.0 : a);    // to avoid division by zero
+		period = (PI / (float)image_height) / (frand1()*0.5 + 0.1);
 		phase = frand1() * 2.0 * PI;
-		x = line_offset + ((width / lines) * tx);
-		for(y = 0; y < height; y++) {
-			datafield[(y * width) + x] = 0.5 + (0.5 * sin(phase + period * (float)y));
+		x = line_offset + ((image_width / lines) * tx);
+		for(y = 0; y < image_height; y++) {
+				datafield[(size_t)y * (size_t)image_width + (size_t)x] = 0.5 + (0.5 * sin(phase + period * (float)y));
 			if(tx > 0)
-				Sinline_Fill_H(datafield + (y * width), x - (width/lines), x, width);
+					Sinline_Fill_H(datafield + (size_t)y * (size_t)image_width, x - (image_width/lines), x, image_width);
 		}
 	}
-	for(y = 0; y < height; y++)
-		Sinline_Fill_H(datafield + (y * width), line_offset + ((width / lines) * (lines - 1)), line_offset + width, width);
+	for(y = 0; y < image_height; y++)
+			Sinline_Fill_H(datafield + (size_t)y * (size_t)image_width, line_offset + ((image_width / lines) * (lines - 1)), line_offset + image_width, image_width);
 }
 
 
-void Sinline_Fill_V(float *dataline, int y1, int y2, int height, int width) {
+void Sinline_Fill_V(float *dataline, int y1, int y2, int image_height, int image_width) {
 	static int z;
 	static float a;
 
-	a = 0.5 * (dataline[y1 * width] - dataline[(y2 % height) * width]);
+	a = 0.5 * (dataline[(size_t)y1 * (size_t)image_width] -
+	           dataline[(size_t)(y2 % image_height) * (size_t)image_width]);
 	for(z = y1 + 1; z < y2; z++)
-		//dataline[(z % height) * width] = dataline[y1*width] - (a * (sin(PI * (1.5 + ((float)(z - y1) / (float)(y2 - y1)))) + 1.0));
-		dataline[(z % height) * width] = dataline[y1*width] - (a * (c_sin(z - y1, (float)(y2 - y1)) + 1.0));
+		//dataline[(z % image_height) * image_width] = dataline[y1*image_width] - (a * (sin(PI * (1.5 + ((float)(z - y1) / (float)(y2 - y1)))) + 1.0));
+		dataline[(size_t)(z % image_height) * (size_t)image_width] =
+			dataline[(size_t)y1 * (size_t)image_width] -
+			(a * (c_sin(z - y1, (float)(y2 - y1)) + 1.0));
 }
 
 
-void Sinline_Fill_V_flat(float *dataline, int y1, int y2, int height, int width) {
+void Sinline_Fill_V_flat(float *dataline, int y1, int y2, int image_height, int image_width) {
 	static int z;
 	static float a;
 
-	a = 0.5 * (dataline[y1 * width] - dataline[(y2 % height) * width]);
+	a = 0.5 * (dataline[(size_t)y1 * (size_t)image_width] -
+	           dataline[(size_t)(y2 % image_height) * (size_t)image_width]);
 	for(z = y1 + 1; z < y2; z++)
-		dataline[(z % height) * width] = dataline[y1*width] - a;
+		dataline[(size_t)(z % image_height) * (size_t)image_width] =
+			dataline[(size_t)y1 * (size_t)image_width] - a;
 }
 
 
-void Sinline_Fill_datafield_V(float* datafield, int width, int height) {
+void Sinline_Fill_datafield_V(float* datafield, int image_width, int image_height) {
 	int ty, x, y;
 	int lines, line_offset;
 	float phase;
 	float period;
 
-	lines = 1 + (3*height/width) + rand() % 4;
-	line_offset = (int)((float)height * frand1()) / lines;
+	lines = 1 + (3*image_height/image_width) + rand() % 4;
+	line_offset = (int)((float)image_height * frand1()) / lines;
 	for(ty = 0; ty < lines; ty++) {
-		period = 2.0*(PI / (float)width) * (rand()%4 + 1);    // to avoid division by zero
+		period = 2.0*(PI / (float)image_width) * (rand()%4 + 1);    // to avoid division by zero
 		phase = frand1() * 2.0 * PI;
-		y = line_offset + ((height / lines) * ty);
-		for(x = 0; x < width; x++) {
-			datafield[(y * width) + x] = 0.5 + (0.5 * sin(phase + period * (float)x));
+		y = line_offset + ((image_height / lines) * ty);
+		for(x = 0; x < image_width; x++) {
+			datafield[(size_t)y * (size_t)image_width + (size_t)x] = 0.5 + (0.5 * sin(phase + period * (float)x));
 			if(ty > 0)
-				Sinline_Fill_V(datafield + x, y - (height/lines), y, height, width);
+				Sinline_Fill_V(datafield + x, y - (image_height/lines), y, image_height, image_width);
 		}
 	}
-	for(x = 0; x < width; x++)
-		Sinline_Fill_V(datafield + x, line_offset + ((height / lines) * (lines - 1)), line_offset + height, height, width);
+	for(x = 0; x < image_width; x++)
+		Sinline_Fill_V(datafield + x, line_offset + ((image_height / lines) * (lines - 1)), line_offset + image_height, image_height, image_width);
 }
 
 
@@ -1669,13 +1800,22 @@ void Sinline_merge_datafields_mul(float *datafield, float *datafield1, float *da
 
 int GFX_Generate_SinlineTexture(struct GFX_DATA *gfx)
 {
-	int z;
+	int z, pixel_count;
+	size_t pixels;
 	float *a = NULL, *datafield[5];
+
+	if(!gfx || gfx->Width <= 0 || gfx->Height <= 0 ||
+	   (size_t)gfx->Width > SIZE_MAX / (size_t)gfx->Height / sizeof(*datafield[0]))
+		return GFX_ERROR_MEMORY_PROBLEM;
+	pixels = (size_t)gfx->Width * (size_t)gfx->Height;
+	if(pixels > INT_MAX)
+		return GFX_ERROR_MEMORY_PROBLEM;
+	pixel_count = (int)pixels;
 
 	for(z = 0; z < 5; z++)
 		datafield[z] = NULL;
 	for(z = 0; z < 5; z++) {
-		a = datafield[z] = (float*) malloc(gfx->Width * gfx->Height * sizeof(float));
+		a = datafield[z] = (float*)malloc(pixels * sizeof(*datafield[z]));
 		if(!a)
 			break;
 	}
@@ -1683,41 +1823,41 @@ int GFX_Generate_SinlineTexture(struct GFX_DATA *gfx)
 
 			Sinline_Fill_datafield_H(datafield[0], gfx->Width, gfx->Height);
 			Sinline_Fill_datafield_V(datafield[1], gfx->Width, gfx->Height);
-			Sinline_merge_datafields_add(datafield[2], datafield[0], datafield[1], gfx->Width*gfx->Height);
+			Sinline_merge_datafields_add(datafield[2], datafield[0], datafield[1], pixel_count);
 			Sinline_Fill_datafield_H(datafield[0], gfx->Width, gfx->Height);
 			Sinline_Fill_datafield_V(datafield[1], gfx->Width, gfx->Height);
-			Sinline_merge_datafields_mul(datafield[2], datafield[2], datafield[1], gfx->Width*gfx->Height);
-			Sinline_merge_datafields_add(datafield[2], datafield[2], datafield[0], gfx->Width*gfx->Height);
+			Sinline_merge_datafields_mul(datafield[2], datafield[2], datafield[1], pixel_count);
+			Sinline_merge_datafields_add(datafield[2], datafield[2], datafield[0], pixel_count);
 
 			Sinline_Fill_datafield_H(datafield[0], gfx->Width, gfx->Height);
 			Sinline_Fill_datafield_V(datafield[1], gfx->Width, gfx->Height);
-			Sinline_merge_datafields_mul(datafield[3], datafield[0], datafield[1], gfx->Width*gfx->Height);
+			Sinline_merge_datafields_mul(datafield[3], datafield[0], datafield[1], pixel_count);
 			Sinline_Fill_datafield_H(datafield[0], gfx->Width, gfx->Height);
 			Sinline_Fill_datafield_V(datafield[1], gfx->Width, gfx->Height);
-			Sinline_merge_datafields_add(datafield[3], datafield[3], datafield[0], gfx->Width*gfx->Height);
-			Sinline_merge_datafields_add(datafield[3], datafield[3], datafield[1], gfx->Width*gfx->Height);
+			Sinline_merge_datafields_add(datafield[3], datafield[3], datafield[0], pixel_count);
+			Sinline_merge_datafields_add(datafield[3], datafield[3], datafield[1], pixel_count);
 
 			Sinline_Fill_datafield_H(datafield[0], gfx->Width, gfx->Height);
 			Sinline_Fill_datafield_V(datafield[1], gfx->Width, gfx->Height);
-			Sinline_merge_datafields_mul(datafield[1], datafield[0], datafield[1], gfx->Width*gfx->Height);
+			Sinline_merge_datafields_mul(datafield[1], datafield[0], datafield[1], pixel_count);
 			Sinline_Fill_datafield_H(datafield[0], gfx->Width, gfx->Height);
-			Sinline_merge_datafields_add(datafield[1], datafield[0], datafield[1], gfx->Width*gfx->Height);
+			Sinline_merge_datafields_add(datafield[1], datafield[0], datafield[1], pixel_count);
 			Sinline_Fill_datafield_V(datafield[0], gfx->Width, gfx->Height);
-			Sinline_merge_datafields_add(datafield[1], datafield[0], datafield[1], gfx->Width*gfx->Height);
+			Sinline_merge_datafields_add(datafield[1], datafield[0], datafield[1], pixel_count);
 
 			Sinline_Fill_datafield_H(datafield[4], gfx->Width, gfx->Height);
 			Sinline_Fill_datafield_V(datafield[1], gfx->Width, gfx->Height);
-			Sinline_merge_datafields_mul(datafield[1], datafield[4], datafield[1], gfx->Width*gfx->Height);
+			Sinline_merge_datafields_mul(datafield[1], datafield[4], datafield[1], pixel_count);
 			Sinline_Fill_datafield_H(datafield[4], gfx->Width, gfx->Height);
-			Sinline_merge_datafields_add(datafield[1], datafield[4], datafield[1], gfx->Width*gfx->Height);
+			Sinline_merge_datafields_add(datafield[1], datafield[4], datafield[1], pixel_count);
 			Sinline_Fill_datafield_V(datafield[4], gfx->Width, gfx->Height);
-			Sinline_merge_datafields_add(datafield[1], datafield[4], datafield[1], gfx->Width*gfx->Height);
+			Sinline_merge_datafields_add(datafield[1], datafield[4], datafield[1], pixel_count);
 
 			for(z = 0; z < 4; z++) {
 				Sinline_Fill_datafield_H(datafield[4], gfx->Width, gfx->Height);
-				Sinline_merge_datafields_add(datafield[z], datafield[4], datafield[z], gfx->Width*gfx->Height);
+				Sinline_merge_datafields_add(datafield[z], datafield[4], datafield[z], pixel_count);
 				Sinline_Fill_datafield_V(datafield[4], gfx->Width, gfx->Height);
-				Sinline_merge_datafields_add(datafield[z], datafield[4], datafield[z], gfx->Width*gfx->Height);
+				Sinline_merge_datafields_add(datafield[z], datafield[4], datafield[z], pixel_count);
 			}
 			Sinline_Fill_datafield_V(datafield[4], gfx->Width, gfx->Height);
 
@@ -1740,11 +1880,11 @@ int GFX_Generate_SinlineTexture(struct GFX_DATA *gfx)
 
 #ifdef X11GUI
 
-Bool evpred(d, e, a)
-Display *              d;
-XEvent *               e;
-XPointer               a;
+static Bool evpred(Display *display, XEvent *event, XPointer argument)
 {
+        (void)display;
+        (void)event;
+        (void)argument;
         return (True);
 }
 
@@ -1784,6 +1924,8 @@ static void launch_xpaint(void)
 
 int GFX_Write_X11 (FILE * ofile, struct GFX_DATA *gfx)
 {
+	(void)ofile;
+
         static char *gfx_msg[GFX_IO_C+1] = {
 	   "Hide menu",
 	   "Save as .jpg",
@@ -1970,7 +2112,7 @@ int GFX_Write_X11 (FILE * ofile, struct GFX_DATA *gfx)
                 if (ev.type == ClientMessage &&
                     ev.xclient.message_type == wm_protocols &&
                     ev.xclient.format == 32 &&
-                    ev.xclient.data.l[0] == wm_delete_window) {
+                    ev.xclient.data.l[0] == (long)wm_delete_window) {
 		finish:
 		    XDestroyWindow(dpy, win);
 		    XFreePixmap(dpy, pixmap);
