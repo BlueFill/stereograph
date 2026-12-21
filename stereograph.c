@@ -207,6 +207,11 @@ int stereograph_gfx_clean(struct STEREOGRAPH_PARAMS *pParams) {
 
         }
 
+        if(pParams->GFX_Stereo.Data != NULL) {
+                free(pParams->GFX_Stereo.Data);
+                pParams->GFX_Stereo.Data = NULL;
+        }
+
 	return 0;
 }
 

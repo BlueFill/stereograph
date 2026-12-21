@@ -262,7 +262,7 @@ int Renderer_FillMapsLeftToRight(int *base_data, struct RENDERER_DATA *renderer)
 	/* advanced full centered perspective; reimplemented february 4th 2000 */
 	/* added eyeshift february 11th 2000 */
 	/* fixed conditions here june 5th 2000 */
-        for (scanx = 0; scanx < (renderer->pGFX_Base->Width + renderer->pGFX_Texture->Width); scanx++)
+        for (scanx = 0; scanx < renderer->pGFX_Base->Width; scanx++)
         {
 		if((i_c = (int) (scanx + (c = Renderer_GetChange(scanx, base_data, renderer)) * (0.5 - renderer->eyeshift)) + (renderer->pGFX_Texture->Width * renderer->eyeshift * 2.0)) >= 0) {
 
